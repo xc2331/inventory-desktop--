@@ -1,8 +1,11 @@
+import { allowDiscard, useUnsavedChanges } from './hooks/useUnsavedChanges'
+import { expiryDays } from '../electron/expiry.mjs'
+import useCalendarDay from './hooks/useCalendarDay'
+import { WorkspaceFrame } from './components/WorkspaceFrame'
 import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect, Component, Suspense } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence } from 'framer-motion'
 import { Search, PackageOpen, Plus, Loader2, XCircle } from 'lucide-react'
 import { useI18n } from './lib/i18n'
-import { EASE } from './lib/motion'
 import { cn } from './lib/cn'
 import Sidebar from './components/Sidebar'
 import TopBar from './components/TopBar'
@@ -18,6 +21,7 @@ import UpdateDialog from './components/UpdateDialog'
 import Toast from './components/Toast'
 import SettingsView from './components/SettingsView'
 import StatisticsView from './components/StatisticsView'
+import LifeLogView from './components/LifeLogView'
 import CategoryManager from './components/CategoryManager'
 import LocationManager from './components/LocationManager'
 import BulkEditBar from './components/BulkEditBar'
@@ -36,7 +40,6 @@ import {
   fetchCategoryCounts,
   fetchCategories,
   fetchLocations,
-  fetchStatistics,
   setItemsOrder,
   createItem,
   updateItem,
@@ -157,8 +160,6 @@ export default function App() {
     animations, setAnimations,
     closeAction, setCloseAction,
     lang, setLang,
-    warmItems, setWarmItems,
-    warmStats, setWarmStats,
     handleChangeLang,
     handleChangeTheme,
     handleChangeAnimations,
@@ -171,7 +172,9 @@ export default function App() {
     [theme]
   )
 
+  const calendarDay = useCalendarDay()
   const itemsHook = useItems({
+    calendarDay,
     keyword,
     activeCategory,
     showExpired,
@@ -271,12 +274,20 @@ export default function App() {
   // ---- Local App state ----
   const [view, setView] = useState('items')
   const [lightbox, setLightbox] = useState({ src: '', alt: '' })
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth < 1080)
+  useEffect(() => {
+    const compact = window.matchMedia('(max-width: 1079px)')
+    const adapt = () => setSidebarCollapsed(compact.matches)
+    compact.addEventListener('change', adapt)
+    return () => compact.removeEventListener('change', adapt)
+  }, [])
   const [closePromptOpen, setClosePromptOpen] = useState(false)
   const [updaterInfo, setUpdaterInfo] = useState({ currentVersion: '', source: '', sources: [], autoCheck: true })
   const [updateDialog, setUpdateDialog] = useState({ open: false, status: 'idle', info: null, progress: { downloaded: 0, total: 0, percent: 0 }, downloadPath: '' })
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [floorPlanLocation, setFloorPlanLocation] = useState(null)
+  const [floorPlanDirty, setFloorPlanDirty] = useState(false)
+  useUnsavedChanges(view === 'floorPlan' && floorPlanDirty)
   const [cardDensity, setCardDensity] = useState('medium')
   const [notifyEnabled, setNotifyEnabled] = useState(() => {
     try { return JSON.parse(localStorage.getItem('notifyEnabled') || 'false') } catch { return false }
@@ -314,9 +325,7 @@ export default function App() {
         // 避免每分钟把整库 base64 图片在 IPC 上序列化一遍
         const all = await fetchItemsMeta()
         const now = Date.now()
-        const expired = all.filter((it) => it.expiry_date && it.expiry_date < now)
-        const expiring = all.filter((it) => it.expiry_date && it.expiry_date >= now && it.expiry_date < now + 7 * 86400000)
-        const list = expired.concat(expiring)
+        const list = all.filter(it => it.expiry_date && expiryDays(it.expiry_date,now) <= 7)
 
         // 按物品 id 记忆已提醒集合，只对「新进入预警区」的物品发通知；
         // 旧实现比较总数（处理一件又新增一件时数量不变 → 漏通知）
@@ -437,8 +446,8 @@ export default function App() {
   const lowStock = useMemo(() => filteredItems.filter((it) => it.min_quantity > 0 && it.quantity <= it.min_quantity).length, [filteredItems])
   const expiringSoon = useMemo(() => filteredItems.filter((it) => {
     if (!it.expiry_date) return false
-    return Math.ceil((it.expiry_date - Date.now()) / 86400000) <= 7
-  }).length, [filteredItems])
+    return expiryDays(it.expiry_date, calendarDay) <= 7
+  }).length, [filteredItems,calendarDay])
 
   const handleOpenNew = () => {
     itemsHook.setEditingItem(null)
@@ -507,15 +516,15 @@ export default function App() {
         setShowShortcuts((v) => !v)
       } else if (e.key === 'Escape') {
         if (showShortcuts) setShowShortcuts(false)
-        else if (itemsHook.formOpen) itemsHook.setFormOpen(false)
-        else if (bulkMode) exitBulkRef.current?.()
         else if (lightbox.src) setLightbox({ src: '', alt: '' })
+        else if (itemsHook.formOpen) { if (allowDiscard()) itemsHook.setFormOpen(false) }
+        else if (bulkMode) exitBulkRef.current?.()
         else if (confirm.open) setConfirm({ open: false, id: null, name: '' })
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [showShortcuts])
+  }, [showShortcuts,itemsHook.formOpen,bulkMode,lightbox.src,confirm.open])
 
   // UX-09：点击 Toast 定位到对应物品卡片
   useEffect(() => {
@@ -605,7 +614,9 @@ export default function App() {
     }
   }
   const handleResetDataDir = async () => {
-    await resetDataDir()
+    const res = await resetDataDir()
+    if (res.canceled) return
+    if (!res.ok) return showToast(res.error, 'error')
     showToast(t('toast_dataDirChanged'))
     setTimeout(() => location.reload(), 800)
   }
@@ -637,7 +648,7 @@ export default function App() {
   }
 
   const statisticsView = (
-    <StatisticsView onBack={() => setView('items')} animations={animations} warmItems={warmItems} warmStats={warmStats} />
+    <StatisticsView animations={animations} />
   )
   const settingsView = (
     <SettingsView
@@ -647,7 +658,6 @@ export default function App() {
       onChangeTheme={handleChangeTheme}
       onChangeAnimations={handleChangeAnimations}
       onChangeCloseAction={handleChangeCloseAction}
-      onBack={() => setView('items')}
       onChangeLang={handleChangeLang}
       onChangeDataDir={handleChangeDataDir}
       onResetDataDir={handleResetDataDir}
@@ -683,382 +693,238 @@ export default function App() {
       showToast={showToast}
     />
   )
-  const helpView = <HelpView onBack={() => setView('items')} />
+  const helpView = <HelpView />
 
   return (
     <>
-      <div className="relative h-screen w-screen overflow-hidden bg-bg">
-        <AnimatePresence>
-          {view === 'statistics' && (
-            <motion.div
-              key="statistics"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                {statisticsView}
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'settings' && (
-            <motion.div
-              key="settings"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                {settingsView}
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'categories' && (
-            <motion.div
-              key="categories"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                {categoriesView}
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'locations' && (
-            <motion.div
-              key="locations"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                {locationsView}
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'help' && (
-            <motion.div
-              key="help"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                {helpView}
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'materials' && (
-            <motion.div
-              key="materials"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                <MaterialLibrary onBack={() => setView('items')} />
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'locationMap' && (
-            <motion.div
-              key="locationMap"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                <LocationMap
-                  items={allItems}
-                  locations={locations}
-                  onBack={() => setView('items')}
-                  onSelectLocation={(path) => {
-                    setActiveLocation(path)
-                    setActiveCategory('')
-                    setView('items')
-                    exitBulkMode()
-                  }}
-                  onEditFloorPlan={(loc) => {
-                    setFloorPlanLocation(loc)
-                    setView('floorPlan')
-                  }}
-                />
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'expiryAlerts' && (
-            <motion.div
-              key="expiryAlerts"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
-                <ExpiryAlerts
-                  dark={isDark}
-                  onNavigate={(v) => setView(v)}
-                />
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'floorPlan' && floorPlanLocation && (
-            <motion.div
-              key="floorPlan"
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.1, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <ErrorBoundary
-                onBack={() => {
-                  setFloorPlanLocation(null)
-                  setView('locationMap')
+      <div className="relative flex h-screen w-screen overflow-hidden bg-bg">
+        {view !== 'materials' && (
+          <Sidebar
+            collapsed={sidebarCollapsed}
+            onToggleCollapsed={() => setSidebarCollapsed(v => !v)}
+            onBeforeNavigate={() => allowDiscard()}
+            activeCategory={view === 'items' ? activeCategory : ''}
+            onSelectCategory={(c) => {
+              setActiveCategory(c)
+              setActiveLocation([])
+              setShowExpired(false)
+              setView('items')
+              exitBulkMode()
+            }}
+            activeLocation={view === 'items' ? activeLocation : []}
+            onSelectLocation={(path) => {
+              setActiveLocation(path)
+              setActiveCategory('')
+              setShowExpired(false)
+              setView('items')
+              exitBulkMode()
+            }}
+            counts={counts}
+            categories={categories}
+            locations={locations}
+            locationCounts={locationCounts}
+            lang={lang}
+            activeView={view}
+            showExpired={view === 'items' && showExpired}
+            onToggleExpired={() => {
+              if (view === 'items') handleToggleExpired()
+              else { setShowExpired(true); setActiveCategory(''); setKeyword(''); setKeywordInput(''); setActiveLocation([]); exitBulkMode() }
+              setView('items')
+            }}
+            onClearLocation={() => { setView('items'); handleClearLocation() }}
+            onOpenSettings={() => setView('settings')}
+            onOpenStatistics={() => setView('statistics')}
+            onOpenLifeLog={() => {
+              exitBulkMode()
+              setView('lifelog')
+            }}
+            onOpenHelp={() => setView('help')}
+            onOpenMaterials={() => setView('materials')}
+            onOpenExpiryAlerts={() => setView('expiryAlerts')}
+            onOpenLocationMap={() => setView('locationMap')}
+          />
+        )}
+        <WorkspaceFrame>
+          {view === 'materials' ? (
+            <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
+              <MaterialLibrary onBack={() => setView('items')} />
+            </ErrorBoundary>
+          ) : view === 'statistics' ? statisticsView : view === 'settings' ? settingsView : view === 'categories' ? categoriesView : view === 'locations' ? locationsView : view === 'help' ? helpView : view === 'locationMap' ? (
+            <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
+              <LocationMap items={allItems} locations={locations} onSelectLocation={(path) => { setActiveLocation(path); setActiveCategory(''); setView('items'); exitBulkMode() }} onEditFloorPlan={(loc) => { setFloorPlanLocation(loc); setView('floorPlan') }} />
+            </ErrorBoundary>
+          ) : view === 'expiryAlerts' ? (
+            <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}><ExpiryAlerts dark={isDark} onNavigate={setView} embedded /></ErrorBoundary>
+          ) : view === 'floorPlan' && floorPlanLocation ? (
+            <ErrorBoundary onBack={() => { setFloorPlanLocation(null); setView('locationMap') }} onRetry={() => setView('items')}>
+              <FloorPlanEditor locationId={floorPlanLocation.id} locationName={floorPlanLocation.name} locations={locations} items={allItems} onDirtyChange={setFloorPlanDirty} onBack={() => { setFloorPlanLocation(null); setView('locationMap') }} onSelectSubLocation={(path) => { setFloorPlanLocation(null); setActiveLocation(path); setActiveCategory(''); setView('items'); exitBulkMode() }} />
+            </ErrorBoundary>
+          ) : view === 'lifelog' ? (
+            <ErrorBoundary onBack={() => setView('items')} onRetry={() => setView('items')}>
+              <LifeLogView showToast={showToast} />
+            </ErrorBoundary>
+          ) : (
+            <>
+              <TopBar
+                keyword={keywordInput}
+                onKeywordChange={setKeywordInput}
+                onAdd={handleOpenNew}
+                onImport={handleImportJSON}
+                onExportJSON={handleExportJSON}
+                onExportCSV={handleExportCSV}
+                onExportSelected={handleExportSelected}
+                onExportReport={handleExportExpiringReport}
+                activeCategory={activeCategory}
+                activeLocation={activeLocation}
+                categories={categories}
+                lang={lang}
+                bulkMode={bulkMode}
+                onToggleBulk={() => {
+                  if (bulkMode) exitBulkMode()
+                  else setBulkMode(true)
                 }}
-                onRetry={() => setView('items')}
-              >
-                <FloorPlanEditor
-                  locationId={floorPlanLocation.id}
-                  locationName={floorPlanLocation.name}
-                  locations={locations}
-                  items={allItems}
-                  onBack={() => {
-                    setFloorPlanLocation(null)
-                    setView('locationMap')
-                  }}
-                  onSelectSubLocation={(path) => {
-                    setFloorPlanLocation(null)
-                    setActiveLocation(path)
-                    setActiveCategory('')
-                    setView('items')
-                    exitBulkMode()
-                  }}
-                />
-              </ErrorBoundary>
-            </motion.div>
-          )}
-          {view === 'items' && (
-            <motion.div
-              key="items"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.08, ease: EASE }}
-              className="absolute inset-0 will-change-transform"
-            >
-              <div className="flex h-screen w-screen overflow-hidden bg-bg">
-                <Sidebar
-                  collapsed={sidebarCollapsed}
-                  activeCategory={activeCategory}
-                  onSelectCategory={(c) => {
-                    setActiveCategory(c)
-                    setActiveLocation([])
-                    setView('items')
-                    exitBulkMode()
-                  }}
-                  activeLocation={activeLocation}
-                  onSelectLocation={(path) => {
-                    setActiveLocation(path)
-                    setActiveCategory('')
-                    setView('items')
-                    exitBulkMode()
-                  }}
-                  counts={counts}
-                  categories={categories}
-                  locations={locations}
-                  locationCounts={locationCounts}
-                  lang={lang}
-                  activeView={view}
-                  showExpired={showExpired}
-                  onToggleExpired={handleToggleExpired}
-                  onClearLocation={handleClearLocation}
-                  onOpenSettings={() => setView('settings')}
-                  onOpenStatistics={() => setView('statistics')}
-                  onOpenHelp={() => setView('help')}
-                  onOpenMaterials={() => setView('materials')}
-                  onOpenExpiryAlerts={() => setView('expiryAlerts')}
-                  onOpenLocationMap={() => setView('locationMap')}
-                />
-                <div className="flex flex-1 flex-col overflow-hidden">
-                  <TopBar
-                    keyword={keywordInput}
-                    onKeywordChange={setKeywordInput}
-                    onAdd={handleOpenNew}
-                    onImport={handleImportJSON}
-                    onExportJSON={handleExportJSON}
-                    onExportCSV={handleExportCSV}
-                    onExportSelected={handleExportSelected}
-                    onExportReport={handleExportExpiringReport}
-                    activeCategory={activeCategory}
-                    activeLocation={activeLocation}
-                    categories={categories}
-                    lang={lang}
-                    bulkMode={bulkMode}
-                    onToggleBulk={() => {
-                      if (bulkMode) exitBulkMode()
-                      else setBulkMode(true)
-                    }}
-                    onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
-                    sidebarCollapsed={sidebarCollapsed}
-                    total={total}
-                    lowStock={lowStock}
-                    expiringSoon={expiringSoon}
-                    density={cardDensity}
-                    onDensityChange={setCardDensity}
-                    notifOn={notifyEnabled}
-                    onToggleNotif={() => setNotifyEnabled((v) => !v)}
-                  />
-                  <div className="flex flex-1 flex-col overflow-hidden">
-                    <div className="flex-1 overflow-y-auto px-6 pb-4" ref={itemsGridRef}>
-                      <AnimatePresence>
-                        {bulkMode && (
-                          <div className="mb-4">
-                            <BulkEditBar
-                              selectedCount={selectedIds.size}
-                              selectedItems={selectedItemsArray}
-                              total={total}
-                              categories={categories}
-                              lang={lang}
-                              onSelectAll={handleSelectAll}
-                              onClear={handleClearSelection}
-                              onChangeCategory={handleBulkChangeCategory}
-                              onDelete={handleBulkDelete}
-                              onBulkUpdateQuantity={handleBulkUpdateQuantity}
-                              onReorder={setBulkReorderIds}
-                              onClose={exitBulkMode}
-                            />
-                          </div>
-                        )}
-                      </AnimatePresence>
-                      {loading && items.length === 0 ? (
-                        <div className={cn(
-                          'grid gap-4',
-                          cardDensity === 'compact' ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8' :
-                          cardDensity === 'relaxed' ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-2' :
-                          'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
-                        )}>
-                          {Array.from({ length: 6 }).map((_, i) => (
-                            <SkeletonCard key={i} index={i} />
-                          ))}
+                total={total}
+                lowStock={lowStock}
+                expiringSoon={expiringSoon}
+                density={cardDensity}
+                onDensityChange={setCardDensity}
+                notifOn={notifyEnabled}
+                onToggleNotif={() => setNotifyEnabled((v) => !v)}
+              />
+              <div className="flex flex-1 flex-col overflow-hidden">
+                <div
+                  className={cn('flex-1 overflow-y-auto px-6 pt-5', bulkMode ? 'pb-40' : 'pb-6')}
+                  ref={itemsGridRef}
+                >
+                  <AnimatePresence>
+                    {bulkMode && (
+                      <BulkEditBar
+                        selectedCount={selectedIds.size}
+                        selectedItems={selectedItemsArray}
+                        total={total}
+                        categories={categories}
+                        lang={lang}
+                        onSelectAll={handleSelectAll}
+                        onClear={handleClearSelection}
+                        onChangeCategory={handleBulkChangeCategory}
+                        onDelete={handleBulkDelete}
+                        onBulkUpdateQuantity={handleBulkUpdateQuantity}
+                        onReorder={setBulkReorderIds}
+                        onClose={exitBulkMode}
+                      />
+                    )}
+                  </AnimatePresence>
+                  {loading && items.length === 0 ? (
+                    <div className={cn(
+                      'grid gap-4',
+                      cardDensity === 'compact' ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8' :
+                      cardDensity === 'relaxed' ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-2' :
+                      'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+                    )}>
+                      {Array.from({ length: 6 }).map((_, i) => (
+                        <SkeletonCard key={i} index={i} />
+                      ))}
+                    </div>
+                  ) : filteredItems.length === 0 ? (
+                    <>
+                      <EmptyState onAdd={handleOpenNew} hasFilter={!!keyword || !!activeCategory || activeLocation.length > 0} t={t} />
+                      {keyword && (
+                        <div className="mb-4 flex flex-col items-center gap-2">
+                          <span className="rounded-full bg-surface-hover px-3 py-1 text-xs text-text-tertiary">
+                            {t('search_noResults')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => { setKeyword(''); setKeywordInput('') }}
+                            className="btn btn-secondary btn-sm"
+                          >
+                            <XCircle size={13} />
+                            {t('empty_clearFilter')}
+                          </button>
                         </div>
-                      ) : filteredItems.length === 0 ? (
-                        <>
-                          <EmptyState onAdd={handleOpenNew} hasFilter={!!keyword || !!activeCategory || activeLocation.length > 0} t={t} />
-                          {keyword && (
-                            <div className="mb-4 flex flex-col items-center gap-2">
-                              <span className="rounded-full bg-surface-hover px-3 py-1 text-xs text-text-tertiary">
-                                {t('search_noResults')}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => { setKeyword(''); setKeywordInput('') }}
-                                className="flex items-center gap-1.5 rounded-lg bg-surface border border-border px-3 py-1.5 text-xs font-medium text-text-secondary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-                              >
-                                <XCircle size={13} />
-                                {t('empty_clearFilter')}
-                              </button>
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <div>
-                          <div
-                            ref={gridInnerRef}
-                            className={cn(
-                            'grid auto-rows-fr items-stretch gap-4',
-                            cardDensity === 'compact' ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8' :
-                            cardDensity === 'relaxed' ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-2' :
-                            'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
-                          )}>
-                            {sortedItems.map((it, i) => (
-                              <ItemCard
-                                key={it.id}
-                                item={it}
-                                categories={categories}
-                                lang={lang}
-                                onAdjust={handleAdjust}
-                                onEdit={handleOpenEdit}
-                                onDelete={handleAskDelete}
-                                onDoubleClick={(src, name) => setLightbox({ src, alt: name })}
-                                selected={selectedIds.has(it.id)}
-                                onToggleSelect={toggleSelect}
-                                bulkMode={bulkMode}
-                                keyword={keyword}
-                                index={i}
-                                onSort={handleSortItem}
-                                gridRef={gridInnerRef}
-                              />
-                            ))}
-                          </div>
-                          {paginationHasMore && !showExpired && (
-                            <div className="mt-6 flex items-center justify-center gap-2 pb-2">
-                              <button
-                                type="button"
-                                onClick={loadNextPage}
-                                disabled={paginationLoading}
-                                className="flex items-center gap-1.5 rounded-full bg-surface-hover px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-border/60 hover:text-text disabled:opacity-50"
-                                aria-label={t('items_loadMore')}
-                              >
-                                {paginationLoading ? (
-                                  <Loader2 size={12} className="animate-spin" />
-                                ) : (
-                                  <span className="opacity-60">+</span>
-                                )}
-                                {paginationLoading ? t('items_loadingMore') : t('items_loadMore')}
-                              </button>
-                            </div>
-                          )}
+                      )}
+                    </>
+                  ) : (
+                    <div>
+                      <div
+                        ref={gridInnerRef}
+                        className={cn(
+                        'grid auto-rows-fr items-stretch gap-4',
+                        cardDensity === 'compact' ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8' :
+                        cardDensity === 'relaxed' ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-2' :
+                        'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+                      )}>
+                        {sortedItems.map((it, i) => (
+                          <ItemCard
+                            key={it.id}
+                            item={it}
+                            categories={categories}
+                            lang={lang}
+                            onAdjust={handleAdjust}
+                            onEdit={handleOpenEdit}
+                            onDelete={handleAskDelete}
+                            onDoubleClick={(src, name) => setLightbox({ src, alt: name })}
+                            selected={selectedIds.has(it.id)}
+                            onToggleSelect={toggleSelect}
+                            bulkMode={bulkMode}
+                            keyword={keyword}
+                            index={i}
+                            onSort={handleSortItem}
+                            gridRef={gridInnerRef}
+                          />
+                        ))}
+                      </div>
+                      {paginationHasMore && !showExpired && (
+                        <div className="mt-6 flex items-center justify-center gap-2 pb-2">
+                          <button
+                            type="button"
+                            onClick={loadNextPage}
+                            disabled={paginationLoading}
+                            className="flex items-center gap-1.5 rounded-full bg-surface-hover px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-border/60 hover:text-text disabled:opacity-50"
+                            aria-label={t('items_loadMore')}
+                          >
+                            {paginationLoading ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <span className="opacity-60">+</span>
+                            )}
+                            {paginationLoading ? t('items_loadingMore') : t('items_loadMore')}
+                          </button>
                         </div>
                       )}
                     </div>
-                  </div>
+                  )}
                 </div>
-
-                {itemsHook.formOpen && (
-                  <ItemForm
-                    initial={itemsHook.editingItem}
-                    categories={categories}
-                    locations={locations}
-                    lang={lang}
-                    onSave={handleSave}
-                    onClose={() => itemsHook.setFormOpen(false)}
-                  />
-                )}
-                <ConfirmDialog
-                  open={confirm.open}
-                  title={confirm.bulk ? t('confirm_bulkDeleteTitle') : t('confirm_deleteTitle')}
-                  message={confirm.name}
-                  onConfirm={confirm.bulk ? handleConfirmBulkDelete : handleConfirmDelete}
-                  onCancel={() => setConfirm({ open: false, id: null, name: '' })}
-                />
-                <CloseActionDialog
-                  open={closePromptOpen}
-                  onResolve={handleResolveCloseAction}
-                  onCancel={() => setClosePromptOpen(false)}
-                />
-                <Lightbox src={lightbox.src} alt={lightbox.alt} onClose={() => setLightbox({ src: '', alt: '' })} />
               </div>
-            </motion.div>
+            </>
           )}
-        </AnimatePresence>
+        </WorkspaceFrame>
+
+        {itemsHook.formOpen && (
+          <ItemForm
+            initial={itemsHook.editingItem}
+            categories={categories}
+            locations={locations}
+            lang={lang}
+            onSave={handleSave}
+            onClose={() => { if (allowDiscard()) itemsHook.setFormOpen(false) }}
+          />
+        )}
+        <ConfirmDialog
+          open={confirm.open}
+          title={confirm.bulk ? t('confirm_bulkDeleteTitle') : t('confirm_deleteTitle')}
+          message={confirm.name}
+          onConfirm={confirm.bulk ? handleConfirmBulkDelete : handleConfirmDelete}
+          onCancel={() => setConfirm({ open: false, id: null, name: '' })}
+        />
+        <Lightbox src={lightbox.src} alt={lightbox.alt} onClose={() => setLightbox({ src: '', alt: '' })} />
+
       </div>
+      <CloseActionDialog
+        open={closePromptOpen}
+        onResolve={handleResolveCloseAction}
+        onCancel={() => setClosePromptOpen(false)}
+      />
       <Toast toast={toast} onDone={() => setToast(null)} />
       <UpdateDialog
         open={updateDialog.open}

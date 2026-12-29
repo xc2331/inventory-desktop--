@@ -22,8 +22,12 @@ const {
   loadLearnedFormat
 } = require('./ai-service')
 const { generateItemNo } = require('./item-no')
+// LifeLog AI 总结服务（任务10-B）：草稿在内存，确认后写 lifelog_summaries
+const { LifeLogSummaryService } = require('./lifelog-summary-service')
 // 物品写入 service：UI IPC 与外部 Agent HTTP API 共用的唯一写入路径（消除双写漂移）
 const itemsService = require('./services/items')
+const { parseInventory, exportItem, importInventory } = require('./services/inventory-transfer')
+const storage = require('./services/storage-transfer')
 
 process.on('uncaughtException', (e) => console.error('[main] UNCAUGHT:', e))
 process.on('unhandledRejection', (e) => console.error('[main] UNHANDLED_REJECT:', e && e.message || e))
@@ -32,7 +36,7 @@ let Database;
 Database = require('better-sqlite3');
 
 // 确保 Windows 任务栏正确显示应用图标与分组
-app.setAppUserModelId(app.getName())
+app.setAppUserModelId('com.xc2331.family-inventory')
 
 // 单实例：点击 exe/快捷方式时，如果已有实例在托盘运行，则直接唤回而不是再开一个
 const gotTheLock = app.requestSingleInstanceLock()
@@ -79,12 +83,67 @@ const TRAY_ICON_PATH = app.isPackaged
   : path.join(__dirname, '..', 'build', 'tray-icon-16.png')
 
 let mainWindow = null
+const nativeExe = path.join(path.dirname(process.execPath), 'lifelog-service.exe')
+const lightMode = process.platform === 'win32' && app.isPackaged && fs.existsSync(nativeExe)
+let nativeDir, nativeStatus, nativeTimer, nativeReady
+let movingData = false
+function nativeRequest(command) {
+  const {requestControl,pipeNameForDataDir}=require('../lifelog/background/control-client')
+  return requestControl({pipeName:pipeNameForDataDir(nativeDir),command})
+}
+function syncRoots() {
+  runningWatchRoots=readFileWatchConfig().roots
+  const target=path.join(app.getPath('userData'),'lifelog-roots.txt')
+  fs.writeFileSync(target+'.tmp',runningWatchRoots.join('\n'))
+  fs.renameSync(target+'.tmp',target)
+  const settings=readAppSettings()
+  const cfg=normalizeVisionConfig(settings.lifelogVision)
+  const providers=Array.isArray(settings.aiProviders)?settings.aiProviders:[]
+  const fingerprint=authorizationFingerprint(cfg,providers)
+  const consent=cfg.enabled && cfg.uploadAuthorized && fingerprint===settings.lifelogVision?.authorizationFingerprint && (cfg.mode==='vision'||cfg.ocrEnabled)
+  const nativeFile=path.join(app.getPath('userData'),'lifelog-native.json')
+  const config={browser:isBrowserUrlEnabled(settings),sensitive:Array.isArray(settings.lifelogSensitiveDomains)?settings.lifelogSensitiveDomains.filter(x=>typeof x==='string').map(x=>x.trim().toLowerCase()):[],
+    blocked:cfg.blacklist.map(x=>x.toLowerCase()),limit:cfg.dailyLimit,interval:cfg.intervalMinutes,
+    retainHours:cfg.retainHours||24,idleMs:(readIdleThresholdSeconds()||180)*1000,auth:consent?fingerprint:''}
+  const automatic=require('../lifelog/background/report-schedule').settingsOf(settings)
+  config.autoReport={schedule:automatic.schedule,auth:automatic.authorized?automatic.signature:'',skipBefore:Number(settings.lifelogAutoReport?.skipBefore)||0}
+  fs.writeFileSync(nativeFile+'.tmp',JSON.stringify(config))
+  fs.renameSync(nativeFile+'.tmp',nativeFile)
+}
+async function attachNative(paused=false){
+  clearInterval(nativeTimer)
+  nativeStatus = null
+  const database=resolveDbPath()
+  nativeDir=path.dirname(database)
+  syncRoots()
+  try { nativeStatus=await nativeRequest('reload-config') }
+  catch(e){
+    if(e.code!=='ENOENT')throw e
+    const child=require('child_process').spawn(nativeExe,[database,process.execPath,app.getPath('userData'),String(readIdleThresholdSeconds()||180),...(paused?['--paused']:[])],{windowsHide:true,detached:true,stdio:'ignore'})
+    child.on('error',console.error)
+    child.unref()
+    for(let i=0;i<60;i++){
+      await new Promise(resolve=>setTimeout(resolve,100))
+      try {nativeStatus=await nativeRequest('status');break}catch{}
+    }
+    if(!nativeStatus)throw Error('LifeLog service unavailable')
+  }
+  let misses=0
+  nativeTimer=setInterval(async()=>{
+    if (movingData) return
+    try {nativeStatus=await nativeRequest('status');misses=0}
+    catch(e){if(++misses>=2){clearInterval(nativeTimer);nativeStatus=null
+      if(e.code==='ENOENT')app.quit()
+    }}
+  },1000)
+}
 let db = null
 let apiServer = null
 let qrUploadServer = null
 let tray = null
 let updater = null
 let isQuitting = false
+let lifelogDataStore = null // LifeLog 数据持久化（任务09-A）：窗口/上下文/文件活动
 
 const DB_FILENAME = 'inventory.db'
 const SETTINGS_FILE = 'settings.json' // 应用级设置（语言、数据目录），独立于数据库存放
@@ -104,7 +163,10 @@ function readAppSettings() {
 }
 
 function writeAppSettings(obj) {
-  fs.writeFileSync(getSettingsPath(), JSON.stringify(obj, null, 2), 'utf-8')
+  const tmp = getSettingsPath()+'.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf-8')
+  fs.renameSync(tmp, getSettingsPath())
+  if(lightMode && nativeDir){syncRoots();nativeRequest('reload-config').catch(console.error)}
 }
 
 // 数据库路径：优先使用设置中的 dataDir，否则使用默认 userData
@@ -201,21 +263,17 @@ function writeRollingBackup() {
     .catch((e) => console.error('[backup] 滚动备份失败:', e?.message || e))
 }
 
-// 同步滚动备份：checkpoint 后直接复制主文件。
-// 供导入等"必须先备份完成再继续"的路径使用（writeRollingBackup 是异步的，不保证时序）。
-// 单实例单线程主进程下 checkpoint 后无并发写入，快照一致。
 function writeRollingBackupSync() {
   if (!db) return false
   try {
-    db.pragma('wal_checkpoint(TRUNCATE)')
     const dir = resolveBackupDir()
     fs.mkdirSync(dir, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    fs.copyFileSync(resolveDbPath(), path.join(dir, `inventory-${stamp}.bak`))
+    storage.snapshot(db,path.join(dir, 'inventory-' + stamp + '-' + crypto.randomUUID() + '.bak'))
     pruneRollingBackups()
     return true
   } catch (e) {
-    console.error('[backup] 同步滚动备份失败:', e?.message || e)
+    console.error('[backup] 导入前备份失败:', e.message)
     return false
   }
 }
@@ -658,7 +716,7 @@ function ensureItemColumns(database) {
     // 手动排序：0 = 从未手动排序（按 updated_at 排在其后），>0 = 用户拖拽确定的顺序
     { name: 'sort_order', def: "INTEGER NOT NULL DEFAULT 0" }
   ]
-  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(require('os').homedir(),'AppData','Roaming','family-inventory','startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
+  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(app.getPath('userData'),'startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
   for (const col of needed) {
     if (!existing.has(col.name)) {
       database.exec(`ALTER TABLE items ADD COLUMN ${col.name} ${col.def}`)
@@ -676,7 +734,7 @@ function ensureMaterialColumns(database) {
     { name: 'event_start_date', def: "TEXT DEFAULT ''" },
     { name: 'event_end_date', def: "TEXT DEFAULT ''" }
   ]
-  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(require('os').homedir(),'AppData','Roaming','family-inventory','startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
+  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(app.getPath('userData'),'startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
   for (const col of needed) {
     if (!existing.has(col.name)) {
       database.exec(`ALTER TABLE materials ADD COLUMN ${col.name} ${col.def}`)
@@ -690,7 +748,7 @@ function migrateIndexes(database) {
   // 先拿到实际列名，避免旧表没有 ocr_text/event_start_date/event_end_date 时 CREATE INDEX 失败
   const itemCols = new Set(database.prepare("PRAGMA table_info(items)").all().map((c) => c.name))
   const materialCols = new Set(database.prepare("PRAGMA table_info(materials)").all().map((c) => c.name))
-  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(require('os').homedir(),'AppData','Roaming','family-inventory','startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
+  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(app.getPath('userData'),'startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
 
   try {
     database.exec(`
@@ -759,7 +817,7 @@ function checkDatabaseHealth(database) {
 function initDatabase() {
   backupDatabase()
   const dbPath = resolveDbPath()
-  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(require('os').homedir(),'AppData','Roaming','family-inventory','startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
+  const _migLog = (s) => { try { require('fs').appendFileSync(require('path').join(app.getPath('userData'),'startup-error.log'), `[migrate] ${s}\n`) } catch(_){} }
   let lastErr = null
   let dbReady = false
 
@@ -923,38 +981,6 @@ function initDatabase() {
     throw lastErr || new Error('db init failed after retries')
   }
 }
-// ===== 时间戳/格式转换：手机端用 ISO 字符串，数据库用毫秒时间戳 =====
-function toMs(v) {
-  if (v === null || v === undefined || v === '') return 0
-  if (typeof v === 'number') return v
-  const t = Date.parse(v)
-  return isNaN(t) ? Date.now() : t
-}
-
-function toIso(ms) {
-  if (!ms) return new Date().toISOString()
-  return new Date(ms).toISOString()
-}
-
-// 数据库行 -> 手机端格式（camelCase + ISO 时间）
-function toPhoneItem(row) {
-  return {
-    id: row.id,
-    name: row.name,
-    itemNo: row.item_no,
-    room: row.room,
-    position: row.position,
-    location: row.location,
-    quantity: row.quantity,
-    minQuantity: row.min_quantity,
-    photo: row.photo,
-    category: row.category,
-    expiryDate: row.expiry_date || 0,
-    createdAt: toIso(row.created_at),
-    updatedAt: toIso(row.updated_at)
-  }
-}
-
 // 启动时一次性把历史数据的 category 归一化（幂等）
 function migrateCategoryKeys() {
   try {
@@ -1045,26 +1071,6 @@ function deduplicateCategories() {
 // 自动生成物品编号：委托给 item-no.js（参考已有数据规则生成「前缀-YYYYMMDD-序号」）
 // generateItemNo(db) 由 ./item-no 提供
 
-// 导入行（兼容 camelCase 手机端 与 snake_case 旧桌面端）
-function fromImportItem(r, now) {
-  const categories = db.prepare('SELECT * FROM categories').all()
-  return {
-    id: r.id || crypto.randomUUID(),
-    name: r.name ?? '',
-    item_no: r.itemNo ?? r.item_no ?? '',
-    room: r.room ?? '',
-    position: r.position ?? '',
-    location: r.location ?? '',
-    quantity: Number(r.quantity) || 0,
-    min_quantity: Number(r.minQuantity ?? r.min_quantity) || 0,
-    photo: r.photo ?? '',
-    category: normalizeCategoryKey(r.category, categories),
-    expiry_date: toMs(r.expiryDate ?? r.expiry_date),
-    created_at: toMs(r.createdAt ?? r.created_at) || now,
-    updated_at: toMs(r.updatedAt ?? r.updated_at) || now
-  }
-}
-
 // ===== 应用菜单（默认隐藏，功能入口集中到设置页） =====
 function buildMenu(_lang) {
   // 隐藏顶部菜单栏以保持界面简洁；导入/导出/设置等入口已集成在渲染页内
@@ -1072,6 +1078,7 @@ function buildMenu(_lang) {
 }
 
 function createTray() {
+  if(lightMode)return
   if (tray) return
   try {
     const icon = nativeImage.createFromPath(TRAY_ICON_PATH)
@@ -1110,16 +1117,26 @@ function createTray() {
   }
 }
 
+let editorDirty = false
+ipcMain.on('window:dirty', (event,value) => {
+  if (mainWindow && event.sender === mainWindow.webContents) editorDirty = value === true
+})
 function createWindow() {
+  editorDirty = false
   const settings = readAppSettings()
   const isDarkTheme =
     settings.theme === 'dark' ||
     (settings.theme === 'system' && require('electron').nativeTheme.shouldUseDarkColors)
+  const screen = require('electron').screen
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+  const width = Math.min(1580, Math.round(area.width * 0.94))
+  const height = Math.min(1040, Math.round(area.height * 0.94))
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 880,
-    minWidth: 1280,
-    minHeight: 640,
+    width, height,
+    x: area.x + Math.floor((area.width-width)/2),
+    y: area.y + Math.floor((area.height-height)/2),
+    minWidth: Math.min(860,width),
+    minHeight: Math.min(540,height),
     frame: false,
     title: '家庭物资管家',
     icon: ICON_PATH,
@@ -1163,9 +1180,42 @@ function createWindow() {
   mainWindow.on('unmaximize', () => mainWindow.webContents.send('window:maximizeChanged', false))
 
   // 关闭行为：按设置最小化到托盘，或在未设置时询问用户
+  let stoppingService = false
   mainWindow.on('close', (event) => {
+    if (movingData) { event.preventDefault(); return }
+    if (editorDirty && !isQuitting && mainWindow && (lightMode || readAppSettings().closeAction !== 'minimize')) {
+      const choice = dialog.showMessageBoxSync(mainWindow,{
+        type:'question',buttons:['继续编辑','放弃修改并关闭'],defaultId:0,cancelId:0,noLink:true,
+        message:'还有未保存的修改',detail:'关闭窗口后，未保存的编辑将丢失。'
+      })
+      if (choice !== 1) {event.preventDefault();return}
+    }
     if (isQuitting || !mainWindow) return
     const settings = readAppSettings()
+    if (lightMode) {
+      // Closing only the UI releases Electron; the native tray stays alive.
+      if (settings.closeAction !== 'quit') return
+      event.preventDefault()
+      if (stoppingService) return
+      stoppingService = true
+      const finish = () => {
+        clearInterval(nativeTimer)
+        isQuitting = true
+        mainWindow?.close()
+      }
+      Promise.resolve(nativeReady)
+        .then(() => nativeRequest('shutdown'))
+        .then(reply => {
+          if (!reply.ok) throw Error('后台未确认退出')
+          finish()
+        })
+        .catch(error => {
+          if (error.code === 'ENOENT') return finish()
+          stoppingService = false
+          dialog.showErrorBox('LifeLog', '无法确认后台已退出，请从系统托盘选择退出。')
+        })
+      return
+    }
     if (settings.closeAction === 'minimize') {
       event.preventDefault()
       mainWindow.hide()
@@ -1254,17 +1304,406 @@ ipcMain.handle('db:execute', (_event, { sql, binds }) => {
   return { changes: info.changes, lastInsertRowid: info.lastInsertRowid }
 })
 
+// ===== IPC：LifeLog AI 总结（任务10-B）=====
+// 草稿只存在主进程内存；确认后才写入 lifelog_summaries，且按版本追加、不覆盖历史。
+const lifelogSummaryService = new LifeLogSummaryService({ getDb: () => db, logger: console })
+
+function resolveLifeLogSummaryProvider(settings, providerId) {
+  if (!providerId) return null
+  const list = Array.isArray(settings?.aiProviders) ? settings.aiProviders : []
+  return list.find((p) => p.id === providerId) || null
+}
+
+function registerLifeLogSummaryIpc() {
+  const wrap = (handler) => async (_event, payload = {}) => {
+    try {
+      return await handler(payload || {})
+    } catch (e) {
+      return { ok: false, error: e.message || 'LifeLog 总结操作失败' }
+    }
+  }
+
+  ipcMain.handle(
+    'lifelog:summary:generate',
+    wrap(async (payload) => {
+      if(lightMode && nativeStatus && !nativeStatus.analyzing && readAppSettings().lifelogVision?.enabled){
+        await require('../lifelog/background/worker').processOne(db,app.getPath('userData'),Date.now(),true)
+      }
+      const settings = readAppSettings()
+      lifelogSummaryService.setSettings(settings)
+      const provider = resolveLifeLogSummaryProvider(settings, payload.providerId)
+      if (payload.providerId && !provider) return { ok: false, error: '所选 AI 服务不存在，请重新选择' }
+      return lifelogSummaryService.generateForPeriod({
+        kind: payload.kind || 'day',
+        anchor: Number(payload.anchor) || Date.now(),
+        settings,
+        provider,
+        options: { includeWorkEvidence: payload.includeWorkEvidence === true, workCategories: [...(Array.isArray(settings.lifelogWorkCategories) ? settings.lifelogWorkCategories : []), ...(Array.isArray(payload.workCategories) ? payload.workCategories : [])] }
+      })
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:summary:regenerate',
+    wrap((payload) => {
+      const settings = readAppSettings()
+      const provider = resolveLifeLogSummaryProvider(settings, payload.providerId)
+      if (payload.providerId && !provider) return { ok: false, error: '所选 AI 服务不存在，请重新选择' }
+      return lifelogSummaryService.regenerate(payload.draftId, {
+        settings,
+        provider,
+        options: { includeWorkEvidence: payload.includeWorkEvidence === true, workCategories: [...(Array.isArray(settings.lifelogWorkCategories) ? settings.lifelogWorkCategories : []), ...(Array.isArray(payload.workCategories) ? payload.workCategories : [])] }
+      })
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:summary:fork',
+    wrap((payload) => lifelogSummaryService.forkFromHistory(payload.id))
+  )
+
+  ipcMain.handle(
+    'lifelog:summary:edit',
+    wrap((payload) => lifelogSummaryService.edit(payload.draftId, payload.patch))
+  )
+
+  ipcMain.handle(
+    'lifelog:summary:confirm',
+    wrap((payload) =>
+      lifelogSummaryService.confirm(payload.draftId, {
+        confirmedBy: payload.confirmedBy || null
+      })
+    )
+  )
+
+  ipcMain.handle(
+    'lifelog:summary:history',
+    wrap((payload) =>
+      lifelogSummaryService.history({
+        indexOnly: payload.indexOnly === true,
+        periodType: payload.periodType || null,
+        periodLabel: payload.periodLabel || null,
+        limit: payload.limit
+      })
+    )
+  )
+
+  ipcMain.handle(
+    'lifelog:summary:get',
+    wrap((payload) => lifelogSummaryService.get(payload.id))
+  )
+
+  ipcMain.handle(
+    'lifelog:summary:delete',
+    wrap((payload) => lifelogSummaryService.remove(payload.id))
+  )
+
+  ipcMain.handle('lifelog:summary:drafts', wrap(() => lifelogSummaryService.listDrafts()))
+  ipcMain.handle(
+    'lifelog:summary:getDraft',
+    wrap((payload) => lifelogSummaryService.getDraft(payload.draftId))
+  )
+}
+
+registerLifeLogSummaryIpc()
+
+// ===== IPC：LifeLog 只读统计与采集控制（任务11-A）=====
+// 统计一律走 09-B 聚合器（只读）；暂停/恢复只调采集器已有入口；
+// 监听目录只写 settings.json（lifelogFileWatchRoots），不改采集器，重启后生效。
+const { LifeLogAggregator } = require('./lifelog-aggregator')
+const { collectionStatus } = require('./lifelog-collection-status')
+const lifelogAggregator = new LifeLogAggregator({ getDb: () => db, logger: console })
+
+const LIFELOG_KINDS = new Set(['day', 'week', 'month'])
+const LIFELOG_WATCH_MAX = 20
+let runningWatchRoots = []
+let visionService = null
+const { VisionService, normalizeConfig: normalizeVisionConfig, authorizationFingerprint } = require('../lifelog/vision')
+
+function getLifeLogInstance() {
+  if(lightMode){
+    if(!nativeStatus)return null
+    return {
+      state:()=>({state:nativeStatus.state}),
+      gate:()=>({suspended:!['active','idle'].includes(nativeStatus.state)}),
+      health:()=>({started:true,collector:{ok:nativeStatus.healthy},files:{started:nativeStatus.files>0,roots:runningWatchRoots,errors:!nativeStatus.healthy}})
+    }
+  }
+  try {
+    return require('../lifelog').getLifeLog() || null
+  } catch (e) {
+    return null
+  }
+}
+
+function normalizeWatchRoots(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const item of list) {
+    if (typeof item !== 'string') continue
+    const p = item.trim()
+    if (!p || out.includes(p)) continue
+    out.push(p)
+  }
+  return out
+}
+
+function isFileWatchEnvOverridden() {
+  return typeof process.env.LIFELOG_FILE_WATCH_ROOTS === 'string' &&
+    process.env.LIFELOG_FILE_WATCH_ROOTS.trim() !== ''
+}
+
+function registerLifeLogIpc() {
+  const wrap = (handler) => async (_event, payload = {}) => {
+    try {
+      return await handler(payload || {})
+    } catch (e) {
+      return { ok: false, error: e.message || 'LifeLog 操作失败' }
+    }
+  }
+  const autoStart=nativeStartup
+  ipcMain.handle('lifelog:autostart:get',wrap(()=>lightMode?{ok:true,...autoStart().status()}:{ok:false,error:'仅轻量便携版支持开机自启'}))
+  ipcMain.handle('lifelog:autostart:set',wrap(payload=>lightMode?{ok:true,...autoStart().set(payload.enabled)}:{ok:false,error:'仅轻量便携版支持开机自启'}))
+  const manualStore=()=>new (require('../lifelog/manual/store').ManualActivityStore)(db)
+  ipcMain.handle('lifelog:manual:list',wrap(p=>({ok:true,rows:manualStore().list(Number(p.from),Number(p.to))})))
+  ipcMain.handle('lifelog:manual:save',wrap(p=>({ok:true,id:manualStore().save(p)})))
+  ipcMain.handle('lifelog:manual:delete',wrap(p=>({ok:manualStore().remove(p.id)})))
+  ipcMain.handle('lifelog:autoreport:get',wrap(()=>{
+    const settings=readAppSettings(),s=require('../lifelog/background/report-schedule'),cfg=s.settingsOf(settings)
+    db.exec(require('../lifelog/background/analysis-queue').SCHEMA)
+    db.exec('CREATE TABLE IF NOT EXISTS lifelog_auto_report_history(period_key TEXT PRIMARY KEY,generated_at INTEGER NOT NULL,draft_id TEXT NOT NULL)')
+    const status={};for(const kind of ['day','week','month']){
+      const row=db.prepare("SELECT status,attempts,last_reason,completed_at,available_at FROM lifelog_analysis_jobs WHERE dedupe_key LIKE ? ORDER BY id DESC LIMIT 1").get('report:'+kind+':%')
+      const last=db.prepare('SELECT max(generated_at) AS at FROM lifelog_auto_report_history WHERE period_key LIKE ?').get('report:'+kind+':%')
+      status[kind]={...row,lastGeneratedAt:last?.at||null,nextAt:cfg.schedule[kind].enabled?s.next(Date.now(),kind,cfg.schedule[kind].time):null}
+    }
+    const pending=db.prepare("SELECT count(*) n FROM lifelog_analysis_jobs WHERE kind='report' AND status IN ('pending','running')").get().n
+    return {ok:true,supported:lightMode,schedule:cfg.schedule,providerId:cfg.providerId,authorized:cfg.authorized,status,pending,providers:(settings.aiProviders||[]).map(p=>({id:p.id,name:p.name||p.id,model:p.model||''}))}
+  }))
+  ipcMain.handle('lifelog:autoreport:save',wrap(p=>{
+    if(!lightMode)return {ok:false,error:'自动报告仅支持轻量后台'}
+    const settings=readAppSettings(),s=require('../lifelog/background/report-schedule'),schedule=s.normalize(p.schedule)
+    const provider=(settings.aiProviders||[]).find(x=>x.id===p.providerId)
+    const enabled=Object.values(schedule).some(x=>x.enabled)
+    if(enabled&&(!p.authorize||!s.fingerprint(provider)))return {ok:false,error:'请先选择并授权报告模型'}
+    settings.lifelogAutoReport={schedule,providerId:String(p.providerId||''),authorizationFingerprint:enabled?s.fingerprint(provider):'',skipBefore:Number(settings.lifelogAutoReport?.skipBefore)||0}
+    writeAppSettings(settings)
+    return {ok:true}
+  }))
+  ipcMain.handle('lifelog:autoreport:skip',wrap(()=>{
+    if(!lightMode)return {ok:false,error:'自动报告仅支持轻量后台'}
+    const settings=readAppSettings(),at=Date.now()
+    settings.lifelogAutoReport={...(settings.lifelogAutoReport||{}),skipBefore:at}
+    writeAppSettings(settings)
+    const changed=db.prepare("UPDATE lifelog_analysis_jobs SET status='skipped',last_reason='user_skipped',updated_at=?,lease_token=NULL,lease_until=NULL WHERE kind='report' AND status IN ('pending','running')").run(at).changes
+    return {ok:true,skipped:changed}
+  }))
+
+  ipcMain.handle(
+    'lifelog:vision:get',
+    wrap(() => {
+      const settings = readAppSettings()
+      const providers = Array.isArray(settings.aiProviders) ? settings.aiProviders : []
+      const config = normalizeVisionConfig(settings.lifelogVision)
+      const authorized = Boolean(settings.lifelogVision?.authorizationFingerprint) && settings.lifelogVision.authorizationFingerprint === authorizationFingerprint(config, providers) && config.uploadAuthorized
+      let recent = []
+      if (visionService) {
+        const vdb = visionService.store.ensure()
+        recent = vdb.prepare('SELECT id, ts, app, status, result_json, calls, duration_ms, error FROM lifelog_visual_observations ORDER BY ts DESC LIMIT 10').all().map(r => ({ ...r, result: r.result_json ? JSON.parse(r.result_json) : null, result_json: undefined }))
+      }
+      const status=visionService ? visionService.status() : null
+      if(lightMode && status)status.busy=!!nativeStatus?.analyzing
+      return { ok: true, lightMode, config: { ...config, uploadAuthorized: authorized }, providers: providers.map(p => ({ id: p.id, name: p.name || p.id, model: p.model || '' })), status, recent }
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:vision:save',
+    wrap((payload) => {
+      const settings = readAppSettings(), config = normalizeVisionConfig(payload.config)
+      const providers = Array.isArray(settings.aiProviders) ? settings.aiProviders : []
+      if (config.enabled && config.uploadAuthorized && payload.confirmUpload !== true) return { ok: false, error: '请确认所选服务可以接收屏幕内容' }
+      const ids = config.mode === 'vision' ? [config.visualProviderId] : config.mode === 'ocr_text' ? [config.ocrProviderId, config.textProviderId] : [config.visualProviderId, config.ocrProviderId, config.textProviderId]
+      if (config.enabled && config.mode !== 'vision' && !config.ocrEnabled) return { ok: false, error: '当前模式需要启用 OCR 服务' }
+      if (config.enabled && ids.some(id => !providers.some(p => p.id === id && p.baseUrl && p.model))) return { ok: false, error: '请先为当前模式选择完整的 AI 服务' }
+      if (config.enabled && !config.uploadAuthorized) return { ok: false, error: '启用采集需单独授权向所选服务发送截图或识别文字' }
+      settings.lifelogVision = { ...config, authorizationFingerprint: config.uploadAuthorized ? authorizationFingerprint(config, providers) : null }
+      writeAppSettings(settings)
+      visionService?.changed()
+      return { ok: true }
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:vision:test',
+    wrap(async (payload) => {
+      const settings = readAppSettings()
+      const provider = (settings.aiProviders || []).find(p => p.id === payload.providerId)
+      if (!provider) return { ok: false, error: '请选择已配置的服务' }
+      const url = new URL(provider.baseUrl)
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return { ok: false, error: '服务地址无效' }
+      return testConnection({ settings, provider: { ...provider, disallowRedirects: true } })
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:stats:get',
+    wrap((payload) => {
+      const kind = LIFELOG_KINDS.has(payload.kind) ? payload.kind : 'day'
+      const anchor = Number(payload.anchor) || Date.now()
+      const report =
+        kind === 'week'
+          ? lifelogAggregator.weekly(anchor)
+          : kind === 'month'
+            ? lifelogAggregator.monthly(anchor)
+            : lifelogAggregator.daily(anchor)
+      return { ok: true, report }
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:collector:status',
+    wrap(() => {
+      const settings = readAppSettings()
+      const configuredRoots = normalizeWatchRoots(settings.lifelogFileWatchRoots)
+      const disabledRoots = normalizeWatchRoots(settings.lifelogDisabledFileWatchRoots).filter((p) => configuredRoots.includes(p))
+      const envOverride = isFileWatchEnvOverridden()
+      const lifelog = getLifeLogInstance()
+      const health = lifelog ? lifelog.health() : null
+      const effectiveRoots = health?.files?.roots || runningWatchRoots
+      const browserEnabled = isBrowserUrlEnabled(settings)
+      const browserEnvOverride = /^(0|1|true|false|on|off)$/i.test(String(process.env.LIFELOG_BROWSER_URL || '').trim())
+      let gitAvailable = true
+      if (effectiveRoots.length) {
+        const result = require('child_process').spawnSync('git', ['--version'], { windowsHide: true, timeout: 2000, stdio: 'ignore' })
+        gitAvailable = result.status === 0
+      }
+      const browser=lightMode?{health:()=>({started:nativeStatus?.browser,client:{running:nativeStatus?.browser}})}:browserUrlCollector
+      const channels = collectionStatus({ db, health, browser, browserEnabled, roots: lifelog ? effectiveRoots : readFileWatchConfig().roots, paused: !!lifelog?.gate()?.suspended, gitAvailable })
+      if (!lifelog) {
+        return {
+          ok: true,
+          running: false,
+          state: null,
+          gate: null,
+          health: null,
+          configuredRoots,
+          disabledRoots,
+          effectiveRoots,
+          envOverride, browserEnabled, browserEnvOverride, channels
+        }
+      }
+      return {
+        ok: true,
+        running: true,
+        state: lifelog.state(),
+        gate: lifelog.gate(),
+        health: {
+          started: health.started,
+          idle: health.idle,
+          collector: health.collector,
+          files: health.files
+        },
+        configuredRoots,
+        disabledRoots,
+        effectiveRoots,
+        envOverride, browserEnabled, browserEnvOverride, channels
+      }
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:collector:pause',
+    wrap(() => {
+      if(lightMode)return nativeRequest('pause')
+      const lifelog = getLifeLogInstance()
+      if (!lifelog) return { ok: false, error: '采集器尚未启动' }
+      lifelog.pause('manual')
+      return { ok: true, state: lifelog.state(), gate: lifelog.gate() }
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:collector:resume',
+    wrap(() => {
+      if(lightMode)return nativeRequest('resume')
+      const lifelog = getLifeLogInstance()
+      if (!lifelog) return { ok: false, error: '采集器尚未启动' }
+      lifelog.resume()
+      return { ok: true, state: lifelog.state(), gate: lifelog.gate() }
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:browser:set',
+    wrap(async (payload) => {
+      if (typeof payload.enabled !== 'boolean') return { ok: false, error: '采集开关参数无效' }
+      if (/^(0|1|true|false|on|off)$/i.test(String(process.env.LIFELOG_BROWSER_URL || '').trim())) {
+        return { ok: false, error: '浏览器采集受环境变量控制，请先移除环境变量' }
+      }
+      const settings = readAppSettings()
+      settings.lifelogBrowserUrl = payload.enabled
+      writeAppSettings(settings)
+      if (payload.enabled) {
+        const lifelog = getLifeLogInstance()
+        if (!lifelog) return { ok: true, restartRequired: true }
+        if(!lightMode)startBrowserUrlIntegration(lifelog, settings)
+      } else {
+        browserUrlCollector = null
+        await require('../lifelog/browser').stopBrowserUrlCollector()
+      }
+      return { ok: true, restartRequired: false }
+    })
+  )
+
+  ipcMain.handle(
+    'lifelog:watch:set',
+    wrap((payload) => {
+      const roots = normalizeWatchRoots(payload.roots)
+      const disabledRoots = normalizeWatchRoots(payload.disabledRoots).filter((p) => roots.includes(p))
+      if (roots.length > LIFELOG_WATCH_MAX) {
+        return { ok: false, error: `监听目录最多 ${LIFELOG_WATCH_MAX} 个` }
+      }
+      for (const p of roots) {
+        if (disabledRoots.includes(p)) continue
+        let stat = null
+        try {
+          stat = fs.statSync(p)
+        } catch (e) {
+          return { ok: false, error: `目录不存在：${p}` }
+        }
+        if (!stat.isDirectory()) return { ok: false, error: `不是文件夹：${p}` }
+      }
+      const settings = readAppSettings()
+      settings.lifelogFileWatchRoots = roots
+      settings.lifelogDisabledFileWatchRoots = disabledRoots
+      writeAppSettings(settings)
+      return {
+        ok: true,
+        roots,
+        disabledRoots,
+        restartRequired: !lightMode || !nativeStatus,
+        envOverride: isFileWatchEnvOverridden()
+      }
+    })
+  )
+}
+
+registerLifeLogIpc()
+
 // ===== IPC：应用设置（语言、数据目录）=====
 ipcMain.handle('settings:get', () => {
   const settings = readAppSettings()
   return {
     ...settings,
+    runtimeLightMode: lightMode,
     defaultDataDir: app.getPath('userData')
   }
 })
 
 ipcMain.handle('settings:set', (_event, patch) => {
   const cur = readAppSettings()
+  if (Object.hasOwn(patch,'dataDir')) throw Error('请使用数据目录迁移操作')
   const next = { ...cur, ...patch }
   writeAppSettings(next)
   if (patch.language) buildMenu(patch.language)
@@ -1285,59 +1724,120 @@ ipcMain.handle('settings:setMaterialTypes', (_event, types) => {
 })
 
 // 切换数据目录：复制现有数据库到新目录并重开
-ipcMain.handle('settings:setDataDir', async (_event, newDir) => {
-  if (!newDir) return { ok: false, error: 'empty dir' }
-  const prevDataDir = readAppSettings().dataDir
-  try {
-    fs.mkdirSync(newDir, { recursive: true })
-    const oldPath = resolveDbPath()
-    const newPath = path.join(newDir, DB_FILENAME)
-    // 关闭当前数据库
-    try {
-      db.close()
-    } catch (e) {
-      /* ignore */
+// Data and the native writer must change location together. A tray-launched
+// window stays open during detach. Never start two writers on the same library.
+async function detachNative() {
+  clearInterval(nativeTimer)
+  nativeTimer=null
+  const status = await nativeRequest('detach')
+  if (!status.ok) throw Error('后台正在处理其他操作，请稍后再试。')
+  for (let i = 0; i < 100; i++) {
+    await new Promise(resolve => setTimeout(resolve,80))
+    try { process.kill(status.pid,0) }
+    catch (e) {
+      if (e.code !== 'ESRCH') throw e
+      nativeStatus = null
+      nativeDir = null
+      return
     }
-    // 复制现有 db 及其 WAL/SHM 到新位置（若存在）
-    for (const suffix of ['', '-wal', '-shm']) {
-      if (fs.existsSync(oldPath + suffix)) {
-        fs.copyFileSync(oldPath + suffix, newPath + suffix)
+  }
+  throw Error('原采集后台尚未退出，未切换数据目录。')
+}
+function nativeStartup() {
+  return require('./lifelog-autostart').createAutoStart({
+    paths:()=>({service:nativeExe,db:resolveDbPath(),ui:process.execPath,profile:app.getPath('userData'),idleSeconds:readIdleThresholdSeconds()||180})
+  })
+}
+function useDatabase(handle) {
+  db = handle
+  if (apiServer) apiServer.db = handle
+}
+async function moveData(newDir, reset) {
+  if (movingData) return {ok:false,error:'正在切换数据目录。'}
+  if (!newDir || typeof newDir !== 'string') return {ok:false,error:'请选择有效目录。'}
+  const source = resolveDataDir(), oldDb = db
+  const before = readAppSettings()
+  let disabledWindow=false
+  let transfer, next, stopped=false, changed=false, paused=false
+  movingData=true
+  try {
+    const target = path.resolve(newDir)
+    if (!path.isAbsolute(newDir)) throw Error('请选择有效的绝对路径。')
+    if (!storage.validateTarget(source,target,reset)) return {ok:true,dataDir:source}
+    if (reset && storage.existing(target).length) {
+      const answer=dialog.showMessageBoxSync(mainWindow,{
+        type:'question', buttons:['取消','备份并迁回'],defaultId:0,cancelId:0,noLink:true,
+        message:'默认目录已有资料',
+        detail:'将保留默认目录的原资料库，并将当前数据库、照片和平面图迁回。原位置的文件仍保留。'
+      })
+      if (answer !== 1) return {canceled:true}
+    }
+    if (mainWindow?.isEnabled()) {
+      mainWindow.setEnabled(false)
+      disabledWindow=true
+    }
+    let repairStartup=false
+    if (lightMode) {
+      await nativeReady
+      const status=await nativeRequest('status')
+      if (status.analyzing || lifelogSummaryService._inflight.size) throw Error('请在分析或报告生成结束后再切换。')
+      paused=status.state==='paused'
+      try {
+        const startup=nativeStartup().status()
+        repairStartup=startup.enabled && !startup.needsRepair
+      } catch {}
+      await detachNative()
+      stopped=true
+    }
+    transfer=storage.stageTransfer(oldDb,source,target,reset)
+    next=new Database(path.join(target,DB_FILENAME),{fileMustExist:true})
+    next.pragma('journal_mode = WAL')
+    next.pragma('busy_timeout = 30000')
+    next.pragma('mmap_size = 0')
+    const settings=readAppSettings()
+    if (reset) delete settings.dataDir
+    else settings.dataDir=target
+    writeAppSettings(settings)
+    changed=true
+    useDatabase(next)
+    if (lightMode) {
+      nativeReady=attachNative(paused)
+      await nativeReady
+      if (repairStartup) nativeStartup().set(true)
+    }
+    oldDb.close()
+    transfer.commit()
+    return {ok:true,dataDir:target,previous:transfer.previous}
+  } catch (error) {
+    try {
+      if (changed && lightMode && nativeStatus) await detachNative()
+      if (next?.open) next.close()
+      useDatabase(oldDb)
+      if (changed) {
+        const settings=readAppSettings()
+        if (before.dataDir) settings.dataDir=before.dataDir
+        else delete settings.dataDir
+        writeAppSettings(settings)
+      }
+      if (transfer) transfer.rollback()
+    } catch (e) {
+      return {ok:false,error:'切换失败，请保留两个目录并检查原库。'+e.message}
+    } finally {
+      if (lightMode && (stopped || !nativeTimer)) {
+        nativeReady=attachNative(paused)
+        await nativeReady.catch(e=>dialog.showErrorBox('LifeLog',e.message))
       }
     }
-    // 更新设置（此后 resolveDataDir/resolveDbPath 指向新目录）
-    const s = readAppSettings()
-    s.dataDir = newDir
-    writeAppSettings(s)
-    // 重新打开并补齐 schema（新目录为空库时需要建表/种子）
-    initDatabase(mainWindow)
-    // 关键：同步外部 Agent API 服务持有的 db 引用，否则其后续读写仍落在旧库造成数据分裂
-    if (apiServer) apiServer.db = db
-    writeRollingBackup()
-    return { ok: true, dataDir: newDir }
-  } catch (e) {
-    // 失败回滚：恢复旧 dataDir 设置并重开原库，避免停在"设置已改但库打不开"的中间态
-    try {
-      const s = readAppSettings()
-      if (prevDataDir) s.dataDir = prevDataDir
-      else delete s.dataDir
-      writeAppSettings(s)
-    } catch (_) { /* ignore */ }
-    try {
-      initDatabase(mainWindow)
-      if (apiServer) apiServer.db = db
-    } catch (e2) {
-      /* ignore */
-    }
-    return { ok: false, error: e.message }
+    return {ok:false,error:error.message}
+  } finally {
+    movingData=false
+    if (disabledWindow && mainWindow && !mainWindow.isDestroyed()) mainWindow.setEnabled(true)
   }
-})
+}
 
-ipcMain.handle('settings:resetDataDir', async () => {
-  const s = readAppSettings()
-  delete s.dataDir
-  writeAppSettings(s)
-  return { ok: true }
-})
+ipcMain.handle('settings:setDataDir', (_event,newDir)=>moveData(newDir,false))
+ipcMain.handle('settings:resetDataDir', ()=>moveData(app.getPath('userData'),true))
+
 
 // 暴露/刷新外部 Agent API 配置
 ipcMain.handle('settings:getApiToken', () => {
@@ -1347,6 +1847,7 @@ ipcMain.handle('settings:getApiToken', () => {
     writeAppSettings(s)
   }
   return {
+    listenError: apiServer?.listenError || null,
     token: s.apiToken,
     port: Number(s.apiPort) || 3001,
     host: s.apiHost || '127.0.0.1',
@@ -1354,12 +1855,13 @@ ipcMain.handle('settings:getApiToken', () => {
   }
 })
 
-ipcMain.handle('settings:resetApiToken', () => {
+ipcMain.handle('settings:resetApiToken', async () => {
   const s = readAppSettings()
   s.apiToken = crypto.randomBytes(24).toString('hex')
   writeAppSettings(s)
-  if (apiServer) apiServer.restart()
+  if (apiServer) await apiServer.restart()
   return {
+    listenError: apiServer?.listenError || null,
     token: s.apiToken,
     port: Number(s.apiPort) || 3001,
     host: s.apiHost || '127.0.0.1',
@@ -1368,7 +1870,7 @@ ipcMain.handle('settings:resetApiToken', () => {
 })
 
 // 设置 Agent API 端口 / 局域网模式 / 自定义 Token
-ipcMain.handle('settings:setApiConfig', (_event, patch) => {
+ipcMain.handle('settings:setApiConfig', async (_event, patch) => {
   const s = readAppSettings()
   if (patch.port !== undefined) {
     const n = Number(patch.port)
@@ -1384,8 +1886,9 @@ ipcMain.handle('settings:setApiConfig', (_event, patch) => {
     s.apiToken = patch.token.trim()
   }
   writeAppSettings(s)
-  if (apiServer) apiServer.restart()
+  if (apiServer) await apiServer.restart()
   return {
+    listenError: apiServer?.listenError || null,
     token: s.apiToken,
     port: Number(s.apiPort) || 3001,
     host: s.apiHost || '127.0.0.1',
@@ -2107,72 +2610,28 @@ ipcMain.handle('sync:exportData', () => {
   const data = {
     version: 1,
     export_time: Date.now(),
-    items: items.map(toPhoneItem)
+    items: items.map(exportItem)
   }
   return JSON.stringify(data, null, 2)
 })
 
-// 导入 JSON：mode = 'replace'（默认，清空重灌）| 'merge'（按 id 更新/新增，保留未涉及数据）
+// The user must explicitly choose an operation. Esc and × cancel without writes.
 ipcMain.handle('sync:importData', (_event, payload) => {
-  // 兼容旧签名（直接传字符串）
-  const jsonString = typeof payload === 'string' ? payload : payload?.jsonString
-  const mode = (typeof payload === 'object' && payload?.mode) || 'replace'
-  const parsed = JSON.parse(jsonString)
-  const items = Array.isArray(parsed) ? parsed : parsed.items || []
-  const now = Date.now()
-
-  if (mode === 'merge') {
-    // 合并模式：导入前先写滚动备份；已存在 id 覆盖更新，不存在则新增，其余数据原样保留
-    writeRollingBackupSync()
-    const tx = db.transaction((rows) => {
-      ensureCategoriesFromItems(db, rows)
-      ensureLocationsFromItems(db, rows)
-      let updated = 0
-      let inserted = 0
-      for (const r of rows) {
-        const row = fromImportItem(r, now)
-        const exists = db.prepare('SELECT id FROM items WHERE id = ?').get(row.id)
-        if (exists) {
-          db.prepare(
-            `UPDATE items SET name=@name, item_no=@item_no, room=@room, position=@position, location=@location,
-             quantity=@quantity, min_quantity=@min_quantity, photo=@photo, category=@category, expiry_date=@expiry_date,
-             updated_at=@updated_at WHERE id=@id`
-          ).run(row)
-          updated += 1
-        } else {
-          db.prepare(
-            `INSERT INTO items
-              (id, name, item_no, room, position, location, quantity, min_quantity, photo, category, expiry_date, created_at, updated_at)
-             VALUES (@id, @name, @item_no, @room, @position, @location, @quantity, @min_quantity, @photo, @category, @expiry_date, @created_at, @updated_at)`
-          ).run(row)
-          inserted += 1
-        }
-      }
-      return { updated, inserted }
+  const rows = parseInventory(typeof payload === 'string' ? payload : payload?.jsonString)
+  let mode = payload?.mode
+  if (!mode || mode === 'ask') {
+    const en = readAppSettings().language === 'en'
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'question', defaultId: 0, cancelId: 2, noLink:true,
+      buttons: en ? ['Merge', 'Replace all', 'Cancel'] : ['合并导入', '覆盖导入', '取消'],
+      message: en ? 'Import ' + rows.length + ' items?' : '将导入 ' + rows.length + ' 件物品',
+      detail: en ? 'Merge updates matching IDs. Replace removes all current items. A backup is required first.'
+        : '合并按物品 ID 更新或新增。覆盖会清空现有物品。两种方式都会先备份，取消不会写入。'
     })
-    const { updated, inserted } = tx(items)
-    return { imported: items.length, mode, updated, inserted }
+    if (choice !== 0 && choice !== 1) return { canceled:true }
+    mode = choice === 0 ? 'merge' : 'replace'
   }
-
-  // 覆盖模式（默认，旧行为）：同样先备份再清空重灌，坏文件可从 backups/ 恢复
-  writeRollingBackupSync()
-  const insertSql = `
-    INSERT INTO items
-      (id, name, item_no, room, position, location, quantity, min_quantity, photo, category, expiry_date, created_at, updated_at)
-    VALUES (@id, @name, @item_no, @room, @position, @location, @quantity, @min_quantity, @photo, @category, @expiry_date, @created_at, @updated_at)
-  `
-  const delStmt = db.prepare('DELETE FROM items')
-  const insStmt = db.prepare(insertSql)
-  const tx = db.transaction((rows) => {
-    ensureCategoriesFromItems(db, rows)
-    ensureLocationsFromItems(db, rows)
-    delStmt.run()
-    for (const r of rows) {
-      insStmt.run(fromImportItem(r, now))
-    }
-  })
-  tx(items)
-  return { imported: items.length, mode }
+  return importInventory(db, rows, mode, writeRollingBackupSync)
 })
 
 ipcMain.handle('sync:rebuildCategories', () => {
@@ -2188,11 +2647,11 @@ ipcMain.handle('sync:rebuildLocations', () => {
 })
 
 // ===== IPC：统计聚合（P-03：聚合逻辑移入后端，仅返回 stats 对象）=====
-ipcMain.handle('sync:stats', () => {
-  const items = db.prepare('SELECT * FROM items').all()
+ipcMain.handle('sync:stats', async () => {
+  const { expiryDays } = await import('./expiry.mjs')
+  const items = db.prepare('SELECT id,name,item_no,quantity,min_quantity,location,room,position,category,expiry_date,created_at,updated_at FROM items').all()
   const categories = db.prepare('SELECT * FROM categories').all()
   const now = Date.now()
-  const oneDay = 86400000
 
   // 分类统计
   const categoryMap = {}
@@ -2234,7 +2693,7 @@ ipcMain.handle('sync:stats', () => {
       noExpiry++
       return
     }
-    const days = Math.ceil((it.expiry_date - now) / oneDay)
+    const days = expiryDays(it.expiry_date, now)
     if (days < 0) expired++
     else if (days <= 7) expiring7++
     else if (days <= 30) expiring30++
@@ -2289,6 +2748,7 @@ ipcMain.handle('sync:stats', () => {
   const totalQuantity = items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0)
 
   return {
+    __rawItems: items,
     total: items.length,
     totalQuantity,
     categoryStats,
@@ -2331,21 +2791,21 @@ ipcMain.handle('sync:exportByIds', (_event, ids) => {
   const data = {
     version: 1,
     export_time: Date.now(),
-    items: items.map(toPhoneItem)
+    items: items.map(exportItem)
   }
   return JSON.stringify(data, null, 2)
 })
 
-ipcMain.handle('sync:exportExpiringReport', () => {
+ipcMain.handle('sync:exportExpiringReport', async () => {
+  const { expiryDays } = await import('./expiry.mjs')
   const now = Date.now()
-  const ONE_WEEK = 7 * 86400000
   const items = db.prepare('SELECT * FROM items').all()
   const expired = []
   const expiring = []
   const lowStock = []
   for (const it of items) {
     if (it.expiry_date) {
-      const days = Math.ceil((it.expiry_date - now) / 86400000)
+      const days = expiryDays(it.expiry_date, now)
       if (days < 0) expired.push({ ...it, daysLeft: days })
       else if (days <= 7) expiring.push({ ...it, daysLeft: days })
     }
@@ -2402,7 +2862,132 @@ function __schedulePersistSettings() {
     }
   }, 500)
 }
-setPersistSettings(__schedulePersistSettings)
+// ai-service 未导出 setPersistSettings（旧版 OCR 自学习持久化钩子）时跳过，避免主进程启动即崩溃
+if (typeof setPersistSettings === 'function') setPersistSettings(__schedulePersistSettings)
+
+// ===== LifeLog 浏览器 URL 采集接线（任务06）=====
+// 默认关闭：settings.json 写 "lifelogBrowserUrl": true 才启用；环境变量 LIFELOG_BROWSER_URL=0 可强制关闭。
+// 采集/落库任何异常都被吞掉，只写日志，不影响现有窗口采集与主功能。
+let browserUrlCollector = null
+
+function isBrowserUrlEnabled(settings) {
+  const flag = String(process.env.LIFELOG_BROWSER_URL || '').trim().toLowerCase()
+  if (flag === '0' || flag === 'false' || flag === 'off') return false
+  if (flag === '1' || flag === 'true' || flag === 'on') return true
+  return Boolean(settings && settings.lifelogBrowserUrl === true)
+}
+
+/** 应用上下文（任务07-B）单行摘要，只用于日志排障，不参与业务判断 */
+function contextSummary(ctx) {
+  if (!ctx) return '-'
+  const name = ctx.documentName || ctx.projectName || '-'
+  return `${ctx.category || '-'}/${ctx.confidence}/${name}`
+}
+
+function startBrowserUrlIntegration(lifelog, settings) {
+  if (browserUrlCollector) return browserUrlCollector
+  const { startBrowserUrlCollector } = require('../lifelog/browser')
+  const { BrowserVisitStore } = require('./lifelog-browser-store')
+  const store = new BrowserVisitStore({
+    getDb: () => db,
+    sensitiveDomains: Array.isArray(settings.lifelogSensitiveDomains) ? settings.lifelogSensitiveDomains : [],
+    logger: console
+  })
+  // 原生进程 stderr 默认静默，避免 --verbose 刷屏；错误仍走 console
+  const quietLogger = {
+    error: (...args) => console.error(...args),
+    warn: (...args) => console.warn(...args),
+    debug: () => {}
+  }
+  browserUrlCollector = startBrowserUrlCollector({ lifelog, logger: quietLogger })
+
+  browserUrlCollector.on('record', (rec) => {
+    const saved = store.save(rec)
+    // 验收/排障开关：只打印脱敏摘要（不含完整 URL）
+    if (process.env.LIFELOG_BROWSER_URL_LOG === '1') {
+      const probeMs = rec.probe && rec.probe.ms != null ? rec.probe.ms : 0
+      console.log(
+        `[browser-url] ${rec.browser || '?'} hwnd=${rec.hwnd || ''} status=${saved.status || '-'} domain=${saved.domain || '-'} hasUrl=${rec.url ? 1 : 0} ms=${probeMs} ctx=${contextSummary(rec.context)}`
+      )
+    }
+  })
+  browserUrlCollector.on('integrity-warning', (hello) => {
+    console.error(`[browser-url] browser-probe 完整性过低(il=${hello && hello.il})，UIPI 会拦截地址栏读取`)
+  })
+
+  const client = browserUrlCollector.client
+  client?.on?.('hello', (hello) => {
+    console.log(`[browser-url] browser-probe 就绪 pid=${hello.pid} integrity=${hello.il} uia=${hello.uia}`)
+  })
+  client?.on?.('exit', (info) => {
+    console.warn(`[browser-url] browser-probe 已退出 code=${info && info.code}，将按指数退避自动重启`)
+  })
+
+  const timer = setTimeout(() => {
+    try {
+      const h = browserUrlCollector.health()
+      console.log(`[browser-url] 已启用 exe=${h.client.exePath || '-'} running=${h.client.running} integrity=${h.client.integrity || '-'}`)
+    } catch (e) { /* ignore */ }
+  }, 2000)
+  if (timer.unref) timer.unref()
+  // 若 LifeLog 已处于 locked/sleep/paused，新启动的 URL 采集立即跟随挂起
+  try {
+    applyLifeLogGate(lifelog.gate())
+  } catch (e) { /* ignore */ }
+  return browserUrlCollector
+}
+
+// ===== LifeLog 活动状态采集门控（任务04-B）=====
+// 锁屏/休眠/手动暂停时把浏览器 URL 采集一并挂起；恢复后自动重建定时器并补采一次。
+function applyLifeLogGate(gate) {
+  try {
+    if (!browserUrlCollector || typeof browserUrlCollector.setSuspended !== 'function') return
+    browserUrlCollector.setSuspended(Boolean(gate && gate.suspended), gate && gate.reason)
+  } catch (e) {
+    console.error('[lifelog] 采集门控转发失败（已忽略）:', e && e.message)
+  }
+}
+
+/** AFK 阈值（秒）：LIFELOG_IDLE_THRESHOLD 仅供验收临时覆盖，正式默认 180s */
+function readIdleThresholdSeconds() {
+  const raw = Number(process.env.LIFELOG_IDLE_THRESHOLD)
+  if (Number.isFinite(raw) && raw > 0) {
+    console.log(`[lifelog] AFK 阈值被 LIFELOG_IDLE_THRESHOLD 覆盖为 ${raw}s（仅验收用）`)
+    return raw
+  }
+  return undefined
+}
+
+/**
+ * 文件活动监听配置（任务08-B）。
+ * 默认空列表：不配置就完全不监听、不扫全盘。
+ * settings.json：
+ *   "lifelogFileWatchRoots": ["D:\\code\\demo"]
+ *   "lifelogFileWatchOptions": { "mergeWindowMs": 1200, "burstWindowMs": 4000, "burstThreshold": 6, "depth": 8 }
+ * 验收覆盖：LIFELOG_FILE_WATCH_ROOTS="D:\\a;D:\\b"（分号分隔）
+ */
+function readFileWatchConfig() {
+  const s = readAppSettings()
+  let roots = Array.isArray(s.lifelogFileWatchRoots) ? s.lifelogFileWatchRoots : []
+  const disabled = new Set(normalizeWatchRoots(s.lifelogDisabledFileWatchRoots))
+  roots = roots.filter((root) => !disabled.has(root))
+  const envRoots = process.env.LIFELOG_FILE_WATCH_ROOTS
+  if (typeof envRoots === 'string' && envRoots.trim()) {
+    console.log('[lifelog] 文件监听目录被 LIFELOG_FILE_WATCH_ROOTS 覆盖（仅验收用）')
+    roots = envRoots.split(';')
+  }
+  roots = roots.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
+  const raw = s.lifelogFileWatchOptions && typeof s.lifelogFileWatchOptions === 'object'
+    ? s.lifelogFileWatchOptions
+    : {}
+  // 只接受正整数阈值，非法值忽略，回落到模块默认
+  const options = {}
+  for (const key of ['mergeWindowMs', 'burstWindowMs', 'burstThreshold', 'depth']) {
+    const v = Number(raw[key])
+    if (Number.isFinite(v) && v > 0) options[key] = Math.round(v)
+  }
+  return { roots, options }
+}
 
 app.whenReady().then(() => {
   // 启动期错误日志写入文件，便于无 console 环境排查
@@ -2418,40 +3003,37 @@ app.whenReady().then(() => {
       ? path.join(process.resourcesPath, 'app.asar')
       : null
     if (asarPath && fs.existsSync(asarPath)) {
-      const { listHeader } = require('@electron/asar') // 仅拿 header，不解大文件
-      // 简单读 asar 头部 JSON 找 dist/assets/App-*.js
-      const fd = fs.openSync(asarPath, 'r')
-      const headerBuf = Buffer.alloc(8)
-      fs.readSync(fd, headerBuf, 0, 8, 0)
-      const pickleSize = headerBuf.readUInt32LE(4)
-      const pickleStr = Buffer.alloc(pickleSize)
-      fs.readSync(fd, pickleStr, 0, pickleSize, 8)
-      const header = JSON.parse(pickleStr.toString('utf8'))
-      fs.closeSync(fd)
-      // asar header.files 是平铺，键是相对路径（可能以/或\开头）
-      const appFileKey = Object.keys(header.files || {}).find(k => /App-.*\.js$/.test(k))
-      if (appFileKey) {
-        const fileInfo = header.files[appFileKey]
-        if (fileInfo && fileInfo.offset != null) {
-          const fd2 = fs.openSync(asarPath, 'r')
-          const total = 8 + pickleSize + fileInfo.offset + fileInfo.size
-          // 我们只取前 4KB 看看有没有 safeHame
-          const sample = Math.min(4 * 1024 * 1024, fileInfo.size)
-          const chunk = Buffer.alloc(sample)
-          fs.readSync(fd2, chunk, 0, sample, 8 + pickleSize + fileInfo.offset)
-          fs.closeSync(fd2)
-          // 用 split 简单匹配，避开 433KB 字符串构造
-          if (chunk.indexOf('safeHame') >= 0) {
-            log(`[startup] FATAL asar contains safeHame in ${appFileKey}`)
-            dialog.showErrorBox(
-              '安装包有误',
-              `检测到 v2.0.4 之前版本的安装残留（app.asar 仍含错误变量）。\n\n请：\n1) 控制面板 → 卸载 "Family Inventory"\n2) 删除残留目录: ${app.getPath('userData')}\n3) 重新安装 v2.0.4\n\n受影响文件: ${appFileKey}`
-            )
-            app.quit()
-            return
-          }
-          log(`[startup] asar self-check passed (${appFileKey}, no safeHame)`)
+      // ASAR uses a size pickle followed by a header pickle containing a JSON string.
+      // Parse it with Node's built-in fs: @electron/asar is a build-time dependency.
+      const asarFs = require('original-fs')
+      const fd = asarFs.openSync(asarPath, 'r')
+      try {
+        const prefix = Buffer.alloc(16)
+        if (asarFs.readSync(fd, prefix, 0, prefix.length, 0) !== prefix.length) throw new Error('truncated asar header')
+        const headerSize = prefix.readUInt32LE(4)
+        const jsonSize = prefix.readUInt32LE(12)
+        if (headerSize < 8 || jsonSize > headerSize - 8 || headerSize > 64 * 1024 * 1024) throw new Error('invalid asar header size')
+        const json = Buffer.alloc(jsonSize)
+        if (asarFs.readSync(fd, json, 0, jsonSize, 16) !== jsonSize) throw new Error('truncated asar header JSON')
+        const header = JSON.parse(json.toString('utf8'))
+        const assets = header.files?.dist?.files?.assets?.files || {}
+        const appFileKey = Object.keys(assets).find(k => /^App-.*\.js$/.test(k))
+        if (!appFileKey) throw new Error('app bundle not found in asar')
+        const fileInfo = assets[appFileKey]
+        const offset = Number(fileInfo.offset)
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(fileInfo.size) || fileInfo.size < 0) throw new Error('invalid app bundle entry')
+        const sample = Math.min(4 * 1024 * 1024, fileInfo.size)
+        const chunk = Buffer.alloc(sample)
+        if (asarFs.readSync(fd, chunk, 0, sample, 8 + headerSize + offset) !== sample) throw new Error('truncated app bundle')
+        if (chunk.indexOf('safeHame') >= 0) {
+          log(`[startup] FATAL asar contains safeHame in ${appFileKey}`)
+          dialog.showErrorBox('\u7a0b\u5e8f\u8d44\u6e90\u5f02\u5e38', `\u68c0\u6d4b\u5230\u7a0b\u5e8f\u8d44\u6e90\u5f02\u5e38\u3002\u8bf7\u4fdd\u7559\u7528\u6237\u6570\u636e\uff0c\u5e76\u4f7f\u7528\u6b63\u786e\u7248\u672c\u91cd\u65b0\u90e8\u7f72\u7a0b\u5e8f\u3002\n\n\u53d7\u5f71\u54cd\u6587\u4ef6: ${appFileKey}`)
+          app.quit()
+          return
         }
+        log(`[startup] asar self-check passed (${appFileKey}, no safeHame)`)
+      } finally {
+        asarFs.closeSync(fd)
       }
     }
   } catch (e) {
@@ -2522,18 +3104,95 @@ app.whenReady().then(() => {
       } catch (e) {
         /* ignore */
       }
-    }
+    },
+    { folderMode: lightMode }
   )
-  // 启动后延迟自动检查更新（避免影响启动速度），复用上方已声明的 settings
-  // 兼容：try 块里 db 初始化失败 → 跳进 catch → settings 未定义 → 这里用 try/catch + 默认值保护
+  updater.scheduleAutoCheck()
+
+  // ===== LifeLog：电脑活动感知（窗口采集双通道 + 活动状态门控 + IPC）=====
   try {
-    if (settings && settings.autoCheckUpdate !== false) {
-      setTimeout(() => {
-        try { updater.checkForUpdates(true) } catch (e) { /* ignore */ }
-      }, 8000)
+    if(lightMode){
+      require('./lifelog-data-store').ensureTables(db)
+      db.exec(require('../lifelog/background/analysis-queue').SCHEMA)
+      new (require('./lifelog-browser-store').BrowserVisitStore)({getDb:()=>db}).recent(1)
+      visionService=new VisionService({getDb:()=>db,getSettings:readAppSettings,capturer:{},cacheDir:path.join(app.getPath('userData'),'lifelog-vision-cache')})
+      visionService.store.ensure()
+      nativeReady = attachNative()
+      nativeReady.catch(e => dialog.showErrorBox('LifeLog', e.message))
+    }else{
+    const { startLifeLog } = require('../lifelog')
+    const { LifeLogStateStore } = require('./lifelog-state-store')
+    const { LifeLogDataStore } = require('./lifelog-data-store')
+    // 状态事件独立表：写库异常只记日志，绝不影响主进程与窗口采集
+    const lifeLogStateStore = new LifeLogStateStore({ getDb: () => db, logger: console })
+    // 数据持久化（任务09-A）：窗口区间/应用上下文/文件活动，批量事务写入现有 inventory.db
+    lifelogDataStore = new LifeLogDataStore({
+      getDb: () => db,
+      logger: console,
+      appVersion: app.getVersion(),
+      host: os.hostname()
+    })
+    const dataStoreHealth = lifelogDataStore.start()
+    console.log(`[lifelog-data] 已启动，会话 ${dataStoreHealth.sessionId}`)
+    // 文件活动监听目录：settings.json 配置（默认空 → 不监听、不扫盘）
+    const fileWatch = readFileWatchConfig()
+    runningWatchRoots = fileWatch.roots.slice()
+    const lifelog = startLifeLog({
+      stateStore: lifeLogStateStore,
+      activeThresholdSeconds: readIdleThresholdSeconds(),
+      fileWatch: { ...fileWatch.options, roots: fileWatch.roots }
+    })
+    const { WindowCapture } = require('./lifelog-window-capture')
+    visionService = new VisionService({ lifelog, getDb: () => db, getSettings: readAppSettings, getSessionId: () => lifelogDataStore?.sessionId, capturer: new WindowCapture(), cacheDir: path.join(app.getPath('userData'), 'lifelog-vision-cache') })
+    visionService.start()
+    lifelog.on('change', (sample, meta) => {
+      console.log(`[lifelog] ${sample.app || '?'} | ${sample.title || '(无标题)'} | ${sample.source} | ${Number(meta.latencyMs).toFixed(1)}ms | ctx=${contextSummary(sample.context)}`)
+    })
+    lifelog.on('channel', (info) => console.log('[lifelog] channel', JSON.stringify(info)))
+    lifelog.on('sample-error', (info) => console.warn('[lifelog] 采样失败', JSON.stringify(info)))
+    // 窗口活动落库：每次采样只更新内存心跳，批量事务由数据存储模块自行调度
+    lifelog.on('sample', (sample) => lifelogDataStore.recordSample(sample))
+    // 活动状态变化：每次变化写一行 lifelog_state_events（unknown 独立记录）
+    lifelog.on('state', (st, meta) => {
+      // 状态变化立即结束当前窗口区间：锁屏/休眠/暂停的空档不计入使用时长
+      lifelogDataStore.recordStateChange(st.state)
+      const from = meta && meta.previousState ? meta.previousState : '-'
+      const since = st.stateSince ? new Date(st.stateSince).toISOString() : '-'
+      const away = st.awaySince ? new Date(st.awaySince).toISOString() : '无'
+      console.log(`[lifelog] 活动状态 ${from} → ${st.state}（起点 ${since}，连续离开 ${away}，空闲 ${st.idleSeconds == null ? '-' : st.idleSeconds + 's'}）`)
+    })
+    // 采集门控：locked/sleep/paused 时把浏览器 URL 采集一并挂起
+    lifelog.onGate(applyLifeLogGate)
+    // 文件活动（任务08-B）：每条真实文件变化一行日志，含用户操作推测（三态）
+    lifelog.on('file-activity', (act) => {
+      // 文件活动落库：保留 userLikely 三态；只有事件时间落在观测窗口内才写 window_id
+      lifelogDataStore.recordFileActivity(act)
+      const branch = act.gitBranch ? `@${act.gitBranch}` : ''
+      console.log(`[lifelog-file] ${act.action} ${act.relativePath || act.fileName} | ${act.projectName || '?'}${branch}${act.gitDirty ? '*' : ''} | user=${act.userLikely === null ? 'null' : act.userLikely} ${act.confidence} | ${act.reason}${act.app ? ` | app=${act.app}` : ''}`)
+    })
+    if (!fileWatch.roots.length) {
+      console.log('[lifelog-file] 文件活动监听未启用（settings.json: lifelogFileWatchRoots 默认为空，不扫全盘）')
+    }
+    // 验收/排障用：LIFELOG_SAMPLE_LOG=1 时逐条打印采样（默认关闭，不改变采集行为）
+    if (process.env.LIFELOG_SAMPLE_LOG === '1') {
+      lifelog.on('sample', (sample, meta) => {
+        console.log(`[lifelog-sample] ${sample.timestamp} src=${sample.source} st=${sample.state} changed=${meta.changed ? 1 : 0} app=${sample.app || ''} pid=${sample.pid || ''} hwnd=${sample.windowId || ''} title=${sample.title || ''}`)
+      })
+    }
+    // ===== 浏览器 URL 采集（任务06）：默认关闭，显式开启后才启动 =====
+    try {
+      const llSettings = readAppSettings()
+      if (isBrowserUrlEnabled(llSettings)) {
+        startBrowserUrlIntegration(lifelog, llSettings)
+      } else {
+        console.log('[browser-url] 未启用（settings.json: lifelogBrowserUrl=true 后重启生效；LIFELOG_BROWSER_URL=0 强制关闭）')
+      }
+    } catch (e) {
+      console.error('[browser-url] 启动失败（已忽略，不影响主功能）:', e && e.message)
+    }
     }
   } catch (e) {
-    /* settings 未定义时静默忽略，自动检查更新跳过即可 */
+    console.error('[lifelog] 启动失败（已忽略，不影响主功能）:', e && e.message)
   }
 
   app.on('activate', () => {
@@ -2545,8 +3204,50 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', () => {
+// 退出闸门：先确认采集子进程（browser-probe / win-event）真正退出，再继续原有同步收尾
+let lifelogQuitCleanupDone = false
+
+app.on('before-quit', (event) => {
   isQuitting = true
+  if (!lifelogQuitCleanupDone) {
+    lifelogQuitCleanupDone = true
+    event.preventDefault()
+    let finished = false
+    let guard = null
+    const proceed = () => {
+      if (finished) return
+      finished = true
+      if (guard) clearTimeout(guard)
+      app.quit()
+    }
+    Promise.allSettled([
+      Promise.resolve().then(() => { visionService?.stop(); visionService = null }),
+      Promise.resolve().then(() => require('../lifelog/browser').stopBrowserUrlCollector()),
+      Promise.resolve().then(async () => {
+        try {
+          await require('../lifelog').stopLifeLog()
+        } finally {
+          // 采集停止后再收尾数据存储：冲刷队列、结束当前区间、登记正常退出
+          if (lifelogDataStore) {
+            const res = lifelogDataStore.close('app-quit')
+            console.log(
+              '[lifelog-data] 退出保存：会话 %s，写入 %d 条，待写 %d，丢弃 %d，失败 %d 次',
+              res.sessionId || '-',
+              (res.stats && res.stats.written) || 0,
+              (res.stats && res.stats.pending) || 0,
+              (res.stats && res.stats.dropped) || 0,
+              (res.stats && res.stats.errors) || 0
+            )
+            lifelogDataStore = null
+          }
+        }
+      })
+    ]).then(proceed, proceed)
+    // 兜底：子进程异常时也不允许卡住退出
+    guard = setTimeout(proceed, 3000)
+    if (guard.unref) guard.unref()
+    return
+  }
   try {
     if (apiServer) apiServer.stop()
   } catch (e) {
@@ -2568,7 +3269,7 @@ app.on('before-quit', () => {
 function dumpSchema(database) {
   const fs = require('fs');
   const path = require('path');
-  const log = (s) => { try { fs.appendFileSync(path.join(require('os').homedir(),'AppData','Roaming','family-inventory','startup-error.log'), '[schema] '+s+'\n') } catch(_){} };
+  const log = (s) => { try { fs.appendFileSync(path.join(app.getPath('userData'),'startup-error.log'), '[schema] '+s+'\n') } catch(_){} };
   try { log('items: '+database.prepare('PRAGMA table_info(items)').all().map(c=>c.name).join(',')); } catch(e){log('items err: '+e.message);}
   try { log('materials: '+database.prepare('PRAGMA table_info(materials)').all().map(c=>c.name).join(',')); } catch(e){log('materials err: '+e.message);}
 }

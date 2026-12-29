@@ -60,6 +60,39 @@ contextBridge.exposeInMainWorld('lingguang', {
     getMaterialTypes: () => ipcRenderer.invoke('settings:getMaterialTypes'),
     setMaterialTypes: (types) => ipcRenderer.invoke('settings:setMaterialTypes', types)
   },
+  // LifeLog AI 总结（任务10-B）：草稿在主进程内存，确认后才落库
+  lifelogSummary: {
+    generate: (payload) => ipcRenderer.invoke('lifelog:summary:generate', payload),
+    regenerate: (payload) => ipcRenderer.invoke('lifelog:summary:regenerate', payload),
+    edit: (payload) => ipcRenderer.invoke('lifelog:summary:edit', payload),
+    fork: (payload) => ipcRenderer.invoke('lifelog:summary:fork', payload),
+    confirm: (payload) => ipcRenderer.invoke('lifelog:summary:confirm', payload),
+    history: (payload) => ipcRenderer.invoke('lifelog:summary:history', payload),
+    get: (payload) => ipcRenderer.invoke('lifelog:summary:get', payload),
+    delete: (payload) => ipcRenderer.invoke('lifelog:summary:delete', payload),
+    drafts: () => ipcRenderer.invoke('lifelog:summary:drafts'),
+    getDraft: (payload) => ipcRenderer.invoke('lifelog:summary:getDraft', payload)
+  },
+  // LifeLog 只读统计与采集控制（任务11-A）
+  lifelog: {
+    stats: (payload) => ipcRenderer.invoke('lifelog:stats:get', payload),
+    collectorStatus: () => ipcRenderer.invoke('lifelog:collector:status'),
+    autoStartGet: () => ipcRenderer.invoke('lifelog:autostart:get'),
+    autoStartSet: (enabled) => ipcRenderer.invoke('lifelog:autostart:set', {enabled}),
+    manualList: (from,to) => ipcRenderer.invoke('lifelog:manual:list',{from,to}),
+    manualSave: (entry) => ipcRenderer.invoke('lifelog:manual:save',entry),
+    manualDelete: (id) => ipcRenderer.invoke('lifelog:manual:delete',{id}),
+    autoReportGet: () => ipcRenderer.invoke('lifelog:autoreport:get'),
+    autoReportSave: (value) => ipcRenderer.invoke('lifelog:autoreport:save',value),
+    autoReportSkip: () => ipcRenderer.invoke('lifelog:autoreport:skip'),
+    pause: () => ipcRenderer.invoke('lifelog:collector:pause'),
+    resume: () => ipcRenderer.invoke('lifelog:collector:resume'),
+    setWatchRoots: (roots, disabledRoots) => ipcRenderer.invoke('lifelog:watch:set', { roots, disabledRoots }),
+    setBrowserEnabled: (enabled) => ipcRenderer.invoke('lifelog:browser:set', { enabled }),
+    visionGet: () => ipcRenderer.invoke('lifelog:vision:get'),
+    visionSave: (payload) => ipcRenderer.invoke('lifelog:vision:save', payload),
+    visionTest: (providerId) => ipcRenderer.invoke('lifelog:vision:test', { providerId })
+  },
   dialog: {
     pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
     pickImage: () => ipcRenderer.invoke('dialog:pickImage'),
@@ -140,12 +173,15 @@ contextBridge.exposeInMainWorld('lingguang', {
     ocrMaterial: ({ id, image } = {}) => ipcRenderer.invoke('ai:ocrMaterial', { id, image })
   },
   window: {
+    dirty: (value) => ipcRenderer.send('window:dirty',!!value),
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximize: () => ipcRenderer.invoke('window:maximize'),
     close: () => ipcRenderer.invoke('window:close'),
     isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
     onMaximizeChange: (cb) => {
-      ipcRenderer.on('window:maximizeChanged', (_e, isMax) => cb(isMax))
+      const handler = (_e, isMax) => cb(isMax)
+      ipcRenderer.on('window:maximizeChanged', handler)
+      return () => ipcRenderer.removeListener('window:maximizeChanged', handler)
     },
     onRequestCloseAction: (cb) => {
       const handler = (_e) => cb()

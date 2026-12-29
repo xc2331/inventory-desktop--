@@ -1262,19 +1262,29 @@ class ApiServer {
   }
 
   start() {
-    if (this.server) return
+    if (this.server) return this.ready
     const settings = this.getSettingsObj()
     const { port, host, token } = this.getApiConfig(settings)
     this.port = port
     this.host = host
     this.token = token
     this.server = http.createServer((req, res) => this.handle(req, res))
-    this.server.listen(port, host, () => {
-      console.log(`[api-server] listening on http://${host}:${port}`)
+    const server = this.server
+    this.listenError = null
+    this.ready = new Promise(resolve => {
+      server.on('error', error => {
+        const code = error.code || 'LISTEN_FAILED'
+        if (this.server === server) this.listenError = code
+        console.error('[api-server] failed to start:', error.message)
+        resolve(code)
+      })
+      server.listen(port, host, () => {
+        console.log('[api-server] listening on http://' + host + ':' + port)
+        resolve(null)
+      })
+      server.once('close', () => resolve('CLOSED'))
     })
-    this.server.on('error', (e) => {
-      console.error('[api-server] failed to start:', e.message)
-    })
+    return this.ready
   }
 
   stop() {
@@ -1286,7 +1296,7 @@ class ApiServer {
 
   restart() {
     this.stop()
-    this.start()
+    return this.start()
   }
 
   // FTS5 健康端点：返回 items_fts / materials_fts 内部体检结果

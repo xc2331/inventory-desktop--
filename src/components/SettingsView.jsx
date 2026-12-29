@@ -1,10 +1,10 @@
+import { allowDiscard, useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Sun, Moon, Monitor, Folder, MapPin, Upload, FileJson, FileSpreadsheet, ChevronRight, FolderOpen, RotateCcw, KeyRound, RefreshCw, Copy, Check, Globe, Save, AlertTriangle, Sparkles, Minimize2, X, Download, Rocket, Loader2, ScrollText, Cpu, Smartphone, ChevronDown, ChevronUp, Zap, Eye, EyeOff, Plus, Trash2 } from 'lucide-react'
 import { useI18n, LANGS } from '../lib/i18n'
 import { getSettings, setSettings, getApiToken, resetApiToken, setApiConfig, getAIConfig, setAIConfig, fetchAIModels, testAIConnection } from '../lib/api'
 import { cn } from '../lib/cn'
-import { EASE } from '../lib/motion'
 import PageHeader from './PageHeader'
 import RELEASE_NOTES from '../../release-notes.json'
 
@@ -15,6 +15,7 @@ const THEMES = [
 ]
 
 export default function SettingsView({
+  aiOnly = false,
   theme,
   animations,
   closeAction,
@@ -38,6 +39,7 @@ export default function SettingsView({
   onCheckUpdate
 }) {
   const { t, lang } = useI18n()
+  const [lightMode, setLightMode] = useState(null)
   const [dataDir, setDataDir] = useState('')
   const [defaultDataDir, setDefaultDataDir] = useState('')
   const [apiInfo, setApiInfo] = useState(null)
@@ -47,6 +49,7 @@ export default function SettingsView({
   const [apiError, setApiError] = useState('')
   const [aiProviders, setAiProviders] = useState([])
   const [aiSelectedId, setAiSelectedId] = useState('')
+  const [aiBaseline,setAiBaseline] = useState(null)
   const [aiSaved, setAiSaved] = useState(false)
   const [aiShowKeyIds, setAiShowKeyIds] = useState(new Set())
   const [aiModelsMap, setAiModelsMap] = useState({})
@@ -57,10 +60,15 @@ export default function SettingsView({
   const [aiError, setAiError] = useState(null)
   const [rebuilding, setRebuilding] = useState(false)
   const [materialDoubleClick, setMaterialDoubleClick] = useState('ask')
+  const aiDirty = aiBaseline != null && aiBaseline !== JSON.stringify([aiProviders, aiSelectedId])
+  const apiDirty = !!apiInfo && (Number(apiForm.port) !== (apiInfo.port || 3001) || !!apiForm.lanMode !== !!apiInfo.lanMode || apiForm.token !== (apiInfo.token || ''))
+  useUnsavedChanges(aiDirty || apiDirty)
   const [materialSaved, setMaterialSaved] = useState(false)
 
   useEffect(() => {
+    if (aiOnly) return
     getSettings().then((s) => {
+      setLightMode(s.runtimeLightMode === true)
       setDataDir(s.dataDir || '')
       setDefaultDataDir(s.defaultDataDir || '')
       const action = s.materialDoubleClickAction
@@ -81,9 +89,13 @@ export default function SettingsView({
     }).catch(() => {
       setApiForm({ port: 3001, host: '127.0.0.1', lanMode: false, token: '' })
     })
+  }, [aiOnly])
+
+  useEffect(() => {
     getAIConfig().then((c) => {
       setAiProviders(Array.isArray(c.providers) ? c.providers : [])
       setAiSelectedId(c.selectedId || '')
+      setAiBaseline(JSON.stringify([Array.isArray(c.providers) ? c.providers : [], c.selectedId || '']))
     }).catch(() => {
       setAiProviders([])
       setAiSelectedId('')
@@ -104,6 +116,7 @@ export default function SettingsView({
   const handleRefreshToken = async () => {
     const next = await resetApiToken()
     setApiInfo(next)
+    setApiError('')
     setApiForm((f) => ({ ...f, token: next.token }))
     setCopied(false)
     setApiSaved(false)
@@ -127,7 +140,7 @@ export default function SettingsView({
       token: apiForm.token.trim()
     })
     setApiInfo(next)
-    setApiSaved(true)
+    setApiSaved(!next.listenError)
     setTimeout(() => setApiSaved(false), 1500)
   }
 
@@ -167,6 +180,8 @@ export default function SettingsView({
       const next = await setAIConfig({ providers, selectedId })
       setAiProviders(next.providers || [])
       setAiSelectedId(next.selectedId || '')
+      setAiBaseline(JSON.stringify([next.providers || [], next.selectedId || '']))
+      window.dispatchEvent(new Event('ai:providers-saved'))
       setAiSaved(true)
       setTimeout(() => setAiSaved(false), 1500)
     } catch (e) {
@@ -253,16 +268,12 @@ export default function SettingsView({
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-bg">
-      <PageHeader title={t('settings_title')} onBack={onBack} />
+    <div className="flex h-full w-full flex-col bg-bg">
+      <PageHeader title={t(aiOnly ? 'settings_aiVision' : 'settings_title')} onBack={onBack && (()=>{ if (allowDiscard(aiDirty || apiDirty)) onBack() })} />
 
       <main className="mx-auto w-full max-w-2xl flex-1 overflow-y-auto p-5">
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: EASE, delay: 0.05 }}
-          className="space-y-4"
-        >
+        <div className="space-y-4">
+          {!aiOnly && <>
           {/* 数据管理 */}
           <Section title={t('settings_dataManage')}>
             <div className="space-y-2">
@@ -369,20 +380,20 @@ export default function SettingsView({
           </Section>
 
           {/* 关闭行为 */}
-          <Section title={t('settings_closeAction')} desc={t('settings_closeAction_desc')}>
+          {lightMode !== null && <Section title={t('settings_closeAction')} desc={t(lightMode ? 'settings_lightClose_desc' : 'settings_closeAction_desc')}>
             <div className="grid grid-cols-2 gap-2">
               <motion.button
                 whileTap={{ scale: 0.96 }}
                 onClick={() => onChangeCloseAction('minimize')}
                 className={cn(
                   'flex flex-col items-center gap-2 rounded-xl border px-3 py-4 text-sm font-medium transition-smooth',
-                  closeAction === 'minimize'
+                  (closeAction === 'minimize' || (lightMode && !closeAction))
                     ? 'border-primary bg-primary-soft text-primary'
                     : 'border-border bg-surface text-text-secondary hover:bg-surface-hover'
                 )}
               >
                 <Minimize2 size={18} />
-                {t('settings_closeAction_minimize')}
+                {t(lightMode ? 'settings_lightClose_background' : 'settings_closeAction_minimize')}
               </motion.button>
               <motion.button
                 whileTap={{ scale: 0.96 }}
@@ -400,9 +411,9 @@ export default function SettingsView({
             </div>
             <p className="mt-3 flex items-start gap-1.5 text-xs text-text-tertiary/80">
               <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-              {t('closeAction_note')}
+              {t(lightMode ? 'settings_lightClose_note' : 'closeAction_note')}
             </p>
-          </Section>
+          </Section>}
 
           {/* 电子材料库 */}
           <Section title={t('settings_materials')}>
@@ -539,6 +550,11 @@ export default function SettingsView({
                 </div>
               </div>
 
+              {apiInfo?.listenError && (
+                <p role="alert" className="text-xs leading-relaxed text-danger">
+                  {t(apiInfo.listenError === 'EADDRINUSE' ? 'settings_agentApi_busy' : 'settings_agentApi_failed', { port: apiInfo.port })}
+                </p>
+              )}
               {apiError && <p className="text-xs text-danger">{apiError}</p>}
 
               <motion.button
@@ -635,6 +651,8 @@ export default function SettingsView({
               </label>
             </div>
           </Section>
+
+          </>}
 
           {/* AI 视觉识别配置 */}
           <Section title={t('settings_aiVision')} desc={t('settings_aiVision_desc')}>
@@ -830,6 +848,7 @@ export default function SettingsView({
             </div>
           </Section>
 
+          {!aiOnly && <>
           {/* AI 能力说明 */}
           <Section title={t('settings_aiCapabilities')} desc={t('settings_aiCapabilities_desc')}>
             <div className="space-y-2">
@@ -860,7 +879,8 @@ export default function SettingsView({
             <ReleaseNotes />
           </Section>
 
-        </motion.div>
+          </>}
+        </div>
       </main>
     </div>
   )

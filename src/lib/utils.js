@@ -1,3 +1,4 @@
+import { expiryDays } from '../../electron/expiry.mjs'
 // 时间戳与日期工具：所有时间戳为毫秒级 Unix 时间戳
 
 // 毫秒时间戳 -> input[type=date] 字符串
@@ -26,10 +27,9 @@ export function formatDate(ts) {
 // 过期状态：expired / soon / ok
 export function expiryStatus(ts) {
   if (!ts) return null
-  const now = Date.now()
-  const days = Math.ceil((ts - now) / 86400000)
+  const days = expiryDays(ts)
   if (days < 0) return { label: '已过期', tone: 'expired', days }
-  if (days <= 7) return { label: `${days} 天后过期`, tone: 'soon', days }
+  if (days <= 7) return { label: days === 0 ? '今天到期' : days + ' 天后过期', tone: 'soon', days }
   return { label: formatDate(ts), tone: 'ok', days }
 }
 

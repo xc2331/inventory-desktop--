@@ -747,6 +747,7 @@ async function testConnection({ settings, provider } = {}) {
     const res = await fetch(`${baseUrl}/models`, {
       method: 'GET',
       headers: authKey ? { Authorization: `Bearer ${authKey}` } : {},
+      ...(cfg.disallowRedirects ? { redirect: 'error' } : {}),
       signal: controller.signal
     })
     clearTimeout(timer)
@@ -759,6 +760,110 @@ async function testConnection({ settings, provider } = {}) {
   }
 }
 
+/**
+ * 通用文本对话（非多模态）：复用多供应商配置、API Key 与 /chat/completions 接口。
+ * 任务10-A 的 LifeLog 活动总结直接用它，避免另起一套请求/鉴权逻辑。
+ * 只发一次请求：超时由 AbortController 控制，失败重试由调用方决定。
+ * @param {Object} options
+ * @param {object} options.settings 应用设置（含 aiProviders/aiSelectedId）
+ * @param {object} [options.provider] 指定供应商（否则取当前选中）
+ * @param {Array<{role:string, content:string}>} options.messages
+ * @param {number} [options.temperature=0.3]
+ * @param {number} [options.timeoutMs=45000]
+ * @param {AbortSignal} [options.signal] 外部取消信号（例如用户恢复操作）
+ * @param {Function} [options.fetchImpl] 注入 fetch（测试用）
+ * @returns {Promise<{ok:boolean, text?:string, model?:string, providerId?:string, usage?:object, status?:number, error?:string, retryable?:boolean, timeout?:boolean}>}
+ */
+async function chatCompletion({
+  settings,
+  provider,
+  messages,
+  temperature = 0.3,
+  timeoutMs = 45000,
+  fetchImpl,
+  signal
+} = {}) {
+  const cfg = provider || getActiveProvider(settings)
+  if (!cfg) return { ok: false, error: '未配置 AI 供应商', retryable: false }
+
+  const baseUrl = String(cfg.baseUrl || '').trim()
+  const key = String(cfg.key || '').trim()
+  const model = String(cfg.model || '').trim() || 'gpt-4o-mini'
+  if (!baseUrl) return { ok: false, error: '未配置 AI 接口地址（Base URL）', retryable: false }
+  if (!key && !cfg.allowEmptyKey) return { ok: false, error: '未配置 AI 接口密钥（API Key）', retryable: false }
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { ok: false, error: '缺少 messages', retryable: false }
+  }
+
+  const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`
+  const doFetch = typeof fetchImpl === 'function' ? fetchImpl : fetch
+  const limit = Math.max(1000, Number(timeoutMs) || 45000)
+  const controller = new AbortController()
+  const cancelResult = () => ({ ok: false, error: 'AI 请求已取消', retryable: false, timeout: false, cancelled: true })
+  if (signal?.aborted) return cancelResult()
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), limit)
+  try {
+    const body = { model, messages }
+    if (temperature != null) body.temperature = temperature
+    const res = await doFetch(url, {
+      method: 'POST',
+      ...(cfg.disallowRedirects ? { redirect: 'error' } : {}),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { 'Authorization': `Bearer ${key}` } : {})
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    })
+    const text = await res.text().catch(() => '')
+    if (signal?.aborted) return cancelResult()
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error: `AI 接口返回 ${res.status}: ${String(text).slice(0, 200)}`,
+        // 4xx 里只有 429 值得重试；5xx 与网络错误都重试
+        retryable: res.status === 429 || res.status >= 500
+      }
+    }
+    let data = null
+    try {
+      data = JSON.parse(text)
+    } catch (_) {
+      /* 交给下面统一报错 */
+    }
+    if (!data) return { ok: false, status: res.status, error: 'AI 接口返回非 JSON', retryable: true }
+    let content = data.choices?.[0]?.message?.content
+    if (Array.isArray(content)) {
+      content = content.map((p) => (typeof p === 'string' ? p : p?.text || '')).join('')
+    }
+    content = String(content || '').trim()
+    if (!content) return { ok: false, status: res.status, error: 'AI 返回内容为空', retryable: true }
+    return {
+      ok: true,
+      text: content,
+      model: data.model || model,
+      providerId: cfg.id || null,
+      usage: data.usage || null,
+      status: res.status
+    }
+  } catch (e) {
+    if (signal?.aborted) return cancelResult()
+    const aborted = e && (e.name === 'AbortError' || /abort/i.test(String(e.message || '')))
+    return {
+      ok: false,
+      error: aborted ? `AI 请求超时（${limit}ms）` : e.message || 'AI 请求失败',
+      retryable: true,
+      timeout: aborted
+    }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
 module.exports = {
   recognizeImage,
   recognizeText,
@@ -766,9 +871,11 @@ module.exports = {
   runLimited,
   fetchModels,
   testConnection,
+  chatCompletion,
   migrateAIConfig,
   getActiveProvider,
   sanitizeProvider,
+  extractJson,
   // v1.8.9 内部 helper（单测覆盖用）
   guessImageFormat,
   getFallbackOrder,

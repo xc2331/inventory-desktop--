@@ -1,3 +1,5 @@
+import { allowDiscard, useUnsavedChanges } from '../hooks/useUnsavedChanges'
+import PageHeader from './PageHeader'
 import { useState, useEffect, useCallback, useRef, useMemo, Component } from 'react'
 import { useDebounce } from '../lib/useDebounce'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -263,7 +265,7 @@ class MaterialLibraryErrorBoundary extends Component {
   render() {
     if (this.state.error) {
       return (
-        <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
           <XCircle size={36} className="text-red-500" />
           <h2 className="text-lg font-bold text-text-primary">MaterialLibrary 渲染崩溃</h2>
           <div className="max-w-lg rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-left text-xs font-mono text-red-700 dark:bg-red-950 dark:text-red-300">
@@ -706,22 +708,9 @@ function MaterialLibraryInner({ onBack }) {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg">
-      <header className="drag-region flex h-14 shrink-0 items-center justify-between border-b border-border bg-surface px-5">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="no-drag flex h-8 w-8 items-center justify-center rounded-lg text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <div>
-            <h1 className="text-sm font-semibold text-text-primary">{t('materials_title')}</h1>
-            <p className="text-[11px] text-text-tertiary">{t('materials_subtitle')}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-bg">
+      <PageHeader title={t('materials_title')} subtitle={t('materials_subtitle')} onBack={onBack} action={
+        <>
           <ViewSwitcher view={view} onChange={onSwitchView} t={t} />
           <button
             type="button"
@@ -747,8 +736,8 @@ function MaterialLibraryInner({ onBack }) {
             <Plus size={14} strokeWidth={2.5} />
             {t('materials_add')}
           </button>
-        </div>
-      </header>
+        </>
+      } />
 
       <div className="flex flex-1 overflow-hidden">
         <Sidebar
@@ -1057,7 +1046,7 @@ function StatsCards({ stats, t, categoryFilter, setCategoryFilter }) {
         <motion.button
           type="button"
           key={card.key}
-          initial={{ opacity: 0, y: 8 }}
+          initial={false}
           animate={{ opacity: 1, y: 0 }}
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.96 }}
@@ -1667,7 +1656,7 @@ function ResourcePreview({ resource }) {
   )
 }
 
-function MaterialForm({ initial, materialTypes, onSave, onClose }) {
+function MaterialForm({ initial, materialTypes, onSave, onClose: closeForm }) {
   const { t } = useI18n()
   const safeTypes = materialTypes || DEFAULT_MATERIAL_TYPES
   const [form, setForm] = useState(() => ({
@@ -1680,6 +1669,10 @@ function MaterialForm({ initial, materialTypes, onSave, onClose }) {
     event_start_date: initial?.event_start_date || '',
     event_end_date: initial?.event_end_date || ''
   }))
+  const initialForm = useRef(form)
+  const dirty = JSON.stringify(initialForm.current) !== JSON.stringify(form)
+  useUnsavedChanges(dirty)
+  const onClose = () => { if (allowDiscard(dirty)) closeForm() }
   const [photoHint, setPhotoHint] = useState('')
   const [qrState, setQrState] = useState({ url: '', status: 'idle' })
   const qrUnsubscribe = useRef(null)
@@ -1991,7 +1984,7 @@ function Field({ label, required, className = '', children }) {
 function EmptyState({ onAdd, t }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12 }}
+      initial={false}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4, ease: EASE }}
       className="flex h-full flex-col items-center justify-center text-center"

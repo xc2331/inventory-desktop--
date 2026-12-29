@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { CheckCircle2, AlertCircle, X } from 'lucide-react'
+import { cn } from '../lib/cn'
 import { EASE_SPRING, EASE } from '../lib/motion'
 
 export default function Toast({ toast, onDone, progress }) {
@@ -38,9 +39,7 @@ export default function Toast({ toast, onDone, progress }) {
   // 若外部注入 progress（如下载进度），优先使用外部值
   const progressValue = progress != null ? progress : (toast ? localProgress : 0)
   const isError = toast?.type === 'error'
-  const showProgress = !!toast
   const hasTarget = !!toast?.targetId
-  const cursor = hasTarget ? 'cursor-pointer' : ''
 
   const handleClick = (e) => {
     // 如果点击的是关闭按钮或操作按钮，不处理
@@ -52,81 +51,60 @@ export default function Toast({ toast, onDone, progress }) {
   }
 
   return (
-    <div className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 w-[92vw] max-w-md">
+    <div className="pointer-events-none fixed inset-x-0 top-5 z-[80] mx-auto w-[92vw] max-w-md">
       <AnimatePresence>
         {toast && (
           <motion.div
             key={toast.id}
-            initial={{ opacity: 0, y: 24, scale: 0.92 }}
+            initial={{ opacity: 0, y: -20, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.96 }}
-            transition={{ duration: 0.34, ease: EASE_SPRING }}
+            exit={{ opacity: 0, y: -12, scale: 0.97 }}
+            transition={{ duration: 0.32, ease: EASE_SPRING }}
             className="pointer-events-auto relative"
             onClick={handleClick}
             role={hasTarget ? 'button' : undefined}
             aria-label={hasTarget ? '点击定位到对应条目' : undefined}
           >
             <div
-              className={`glass flex items-center gap-2.5 rounded-2xl border px-4 py-3 text-sm font-medium shadow-float ${
-                isError
-                  ? 'border-danger/30 text-danger'
-                  : hasTarget
-                  ? 'border-border text-text-primary hover:border-primary/50 transition-smooth'
-                  : 'border-border text-text-primary'
-              } ${cursor}`}
+              className={cn(
+                'flex items-center gap-2.5 overflow-hidden rounded-lg border bg-surface px-4 py-3 text-sm font-medium shadow-float',
+                isError ? 'border-danger/30 text-danger' : 'border-border text-text-primary',
+                hasTarget && 'cursor-pointer transition-smooth hover:border-primary/50'
+              )}
             >
-              <motion.span
-                initial={{ scale: 0 }}
-                animate={{ scale: 1 }}
-                transition={{ delay: 0.12, type: 'spring', stiffness: 500, damping: 18 }}
-              >
-                {isError ? <AlertCircle size={18} /> : <CheckCircle2 size={18} className="text-primary" />}
-              </motion.span>
+              {isError ? <AlertCircle size={18} className="shrink-0" /> : <CheckCircle2 size={18} className="shrink-0 text-primary" />}
               <span className="flex-1">{toast.message}</span>
               {/* 操作按钮（如删除后的「撤销」） */}
               {hasAction && (
-                <motion.button
+                <button
                   data-action-btn
-                  whileTap={{ scale: 0.92 }}
                   onClick={(e) => {
                     e.stopPropagation()
                     toast.onAction?.()
                     onDone()
                   }}
-                  className="flex h-7 items-center rounded-lg bg-primary-soft px-2.5 text-xs font-semibold text-primary transition-smooth hover:bg-primary hover:text-white"
+                  className="btn btn-soft btn-xs"
                 >
                   {toast.actionLabel}
-                </motion.button>
+                </button>
               )}
-              {/* U-19 关闭按钮 */}
-              <motion.button
+              <button
                 data-close-btn
-                whileTap={{ scale: 0.85 }}
                 onClick={(e) => { e.stopPropagation(); onDone() }}
-                className="flex h-6 w-6 items-center justify-center rounded-full bg-bg/60 text-text-tertiary transition-smooth hover:bg-bg hover:text-text-primary"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
                 aria-label="关闭"
               >
                 <X size={13} />
-              </motion.button>
-            </div>
+              </button>
 
-            {/* U-19 进度条 */}
-            {showProgress && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                className="mt-2 h-1 overflow-hidden rounded-full bg-bg/80"
-              >
-                <motion.div
-                  className="h-full rounded-full bg-primary"
-                  initial={{ width: '0%' }}
-                  animate={{ width: `${progressValue * 100}%` }}
-                  transition={{ duration: 0.05, ease: EASE }}
+              {/* 剩余时间进度条：贴在底边 */}
+              <span className="absolute inset-x-0 bottom-0 h-0.5 bg-surface-hover">
+                <span
+                  className={cn('block h-full', isError ? 'bg-danger' : 'bg-primary')}
+                  style={{ width: `${Math.min(100, progressValue * 100)}%` }}
                 />
-              </motion.div>
-            )}
+              </span>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -26,6 +26,7 @@ function buildDb() {
       category TEXT DEFAULT '', expiry_date INTEGER DEFAULT 0, notes TEXT DEFAULT '',
       consume_rate REAL DEFAULT 0, consume_unit TEXT DEFAULT 'day',
       consume_start_at INTEGER DEFAULT 0, photo_meta TEXT DEFAULT '',
+      tags TEXT DEFAULT '[]',
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0
     );
@@ -91,5 +92,65 @@ describe.skipIf(!Database || !svc)('electron/services/items', () => {
     expect(getOrder(c)).toBe(1)
     expect(getOrder(a)).toBe(2)
     expect(getOrder(b)).toBe(3)
+  })
+
+  it('拒绝空、损坏、字段无效或重复的清单，不接受取消和备份失败的替换', async () => {
+    const { parseInventory, importInventory } = await import('../../electron/services/inventory-transfer')
+    const { row } = createItem(db, { name:'原库存', quantity:4 })
+    for (const input of ['{','{}','[]','{"items":[]}', '[{"name":" "}]',
+      '[{"name":"茶","quantity":-1}]', '[{"name":"水","expiryDate":"invalid"}]',
+      '[{"name":"甲","id":"1"},{"name":"乙","id":1}]']) {
+      expect(() => parseInventory(input)).toThrow()
+    }
+    const items = parseInventory('[{"name":"水果"}]')
+    expect(() => importInventory(db,items,'cancel',()=>true)).toThrow()
+    expect(() => importInventory(db,items,'replace',()=>false)).toThrow(/备份/)
+    expect(db.prepare('SELECT * FROM items').all().map(i=>i.id)).toEqual([row.id])
+  })
+
+  it('兼容旧键名，合并保留未指定字段，导出再导入不丢备注、图片信息、标签、用量及排序',async () => {
+    const { parseInventory, importInventory, exportItem } = await import('../../electron/services/inventory-transfer')
+    const record = { id:'id-1', name:'茶', itemNo:'A10', quantity:3, minQuantity:2, notes:'备注',
+      consumeRate:0.5, consumeUnit:'week', consumeStartAt:1754000000000, tags:['红茶'],
+      photoMeta:{a:1}, sortOrder:12, expiryDate:'2027-01-05' }
+    importInventory(db,parseInventory(JSON.stringify({items:[record]})),'replace',()=>true)
+    const merge=importInventory(db,parseInventory('[{"name":"茶叶","id":"id-1"}]'),'merge',()=>true)
+    expect(merge.updated).toBe(1)
+    const get = () => db.prepare('SELECT * FROM items').get()
+    const prior = get()
+    expect(prior).toMatchObject({quantity:3,name:'茶叶',notes:'备注',tags:'["红茶"]',photo_meta:'{"a":1}',sort_order:12,consume_rate:0.5})
+    importInventory(db,parseInventory(JSON.stringify([exportItem(prior)])),'replace',()=>true)
+    expect(get()).toEqual(prior)
+  })
+
+  it('目标已有资料时阻止覆盖，迁回中途失败恢复原库及配套文件',async () => {
+    const { stageTransfer, validateTarget } = await import('../../electron/services/storage-transfer')
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const { tmpdir } = await import('node:os')
+    const temp = fs.mkdtempSync(path.join(tmpdir(),'inventory-test-'))
+    try {
+      const source = path.join(temp,'A'), target = path.join(temp,'B')
+      fs.mkdirSync(path.join(source,'photos'),{recursive:true})
+      fs.mkdirSync(target)
+      fs.writeFileSync(path.join(source,'photos','sample.jpg'),'image')
+      fs.writeFileSync(path.join(source,'floor-plans.json'),'{}')
+      fs.writeFileSync(path.join(target,'inventory.db'),'previous')
+      fs.writeFileSync(path.join(target,'inventory.db-wal'),'previous sidecar')
+      expect(() => validateTarget(source,target,false)).toThrow()
+      expect(() => validateTarget(source,path.join(source,'photos','dir'),false)).toThrow()
+      createItem(db,{name:'收纳箱',quantity:3})
+      const move = stageTransfer(db,source,target,true)
+      const copy = new Database(path.join(target,'inventory.db'),{readonly:true})
+      try { expect(copy.prepare('SELECT quantity FROM items').get().quantity).toBe(3) }
+      finally { copy.close() }
+      expect(fs.readFileSync(path.join(target,'photos','sample.jpg'),'utf8')).toBe('image')
+      expect(fs.readFileSync(path.join(target,'floor-plans.json'),'utf8')).toBe('{}')
+      fs.writeFileSync(path.join(target,'inventory.db-wal'),'new sidecar')
+      move.rollback()
+      expect(fs.readFileSync(path.join(target,'inventory.db'),'utf8')).toBe('previous')
+      expect(fs.readFileSync(path.join(target,'inventory.db-wal'),'utf8')).toBe('previous sidecar')
+      expect(fs.readFileSync(path.join(source,'photos','sample.jpg'),'utf8')).toBe('image')
+    } finally { fs.rmSync(temp,{recursive:true,force:true}) }
   })
 })

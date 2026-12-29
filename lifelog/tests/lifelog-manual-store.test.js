@@ -1,0 +1,12 @@
+'use strict'
+const assert=require('node:assert/strict'),Database=require('better-sqlite3')
+const {ManualActivityStore}=require('../manual/store')
+const db=new Database(':memory:'),store=new ManualActivityStore(db,()=>42)
+const id=store.save({title:'会议',start:100,end:200,category:'沟通',overlapPolicy:'exclude-manual'})
+assert.equal(store.list(150,250)[0].title,'会议')
+store.save({id,title:'研讨',start:100,end:300,overlapPolicy:'exclude-computer'})
+assert.equal(store.list(250,300)[0].title,'研讨')
+assert.throws(()=>store.save({title:'x',start:1,end:2}))
+assert.throws(()=>store.save({title:'x',start:2,end:1,overlapPolicy:'exclude-manual'}))
+assert(store.remove(id));assert.equal(store.list(1,500).length,0)
+db.close();console.log('PASS manual activity CRUD and explicit overlap policy validation')

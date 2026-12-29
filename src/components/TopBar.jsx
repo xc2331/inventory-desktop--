@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
+import { ToolbarContent } from './WorkspaceFrame'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useI18n } from '../lib/i18n'
-import { categoryDisplayName, winControl } from '../lib/api'
+import { categoryDisplayName } from '../lib/api'
 import { cn } from '../lib/cn'
 import {
   Search,
@@ -12,22 +13,20 @@ import {
   FileSpreadsheet,
   CheckSquare,
   Square,
-  ChevronDown,
   Package,
   MapPin,
   X,
-  Minus,
-  Copy,
-  PanelLeftClose,
-  PanelLeftOpen,
   AlertTriangle,
   CalendarClock,
-  Bell
+  Bell,
+  BellOff,
+  MoreHorizontal
 } from 'lucide-react'
 import { getCategoryIcon } from '../lib/categoryIcons'
 
 /**
- * 统一顶栏（上下一体）：单行布局，frameless 窗口拖拽标题栏 + 工具栏 + 内联统计 + 窗口控制
+ * 顶栏：左（当前视图）｜中（搜索）｜右（批量 / 更多 / 添加 / 窗口控制）
+ * 次要操作全部收进「更多」菜单，主操作只留「添加物品」。
  */
 export default function TopBar({
   keyword,
@@ -44,8 +43,6 @@ export default function TopBar({
   lang,
   bulkMode,
   onToggleBulk,
-  onToggleSidebar,
-  sidebarCollapsed,
   total,
   lowStock,
   expiringSoon,
@@ -55,8 +52,7 @@ export default function TopBar({
   onToggleNotif
 }) {
   const { t } = useI18n()
-  const [exportOpen, setExportOpen] = useState(false)
-  const [maximized, setMaximized] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const [focused, setFocused] = useState(false)
   const [history, setHistory] = useState(() => {
     try {
@@ -66,20 +62,19 @@ export default function TopBar({
     }
   })
   const inputRef = useRef(null)
-  const historyMenuRef = useRef(null)
-  const exportBtnRef = useRef(null)
+  const moreBtnRef = useRef(null)
+  const moreMenuRef = useRef(null)
   const [historyPos, setHistoryPos] = useState({ left: 0, top: 0, width: 280 })
-  const [exportPos, setExportPos] = useState({ left: 0, top: 0 })
+  const [morePos, setMorePos] = useState({ left: 0, top: 0 })
 
-  // 当搜索框聚焦或 history 变化时，计算下拉菜单位置（createPortal 到 body 需要 fixed 坐标）
+  // 搜索历史下拉位置（portal 到 body，需要 fixed 坐标）
   useEffect(() => {
     if (focused && !keyword && history.length > 0 && inputRef.current) {
       const r = inputRef.current.getBoundingClientRect()
-      setHistoryPos({ left: r.left, top: r.bottom + 4, width: r.width })
+      setHistoryPos({ left: r.left, top: r.bottom + 6, width: r.width })
     }
   }, [focused, keyword, history])
 
-  // 保存搜索历史到 localStorage
   useEffect(() => {
     localStorage.setItem('searchHistory', JSON.stringify(history))
   }, [history])
@@ -93,24 +88,44 @@ export default function TopBar({
 
   const cat = categories.find((c) => c.key === activeCategory)
 
-  // U-03 匹配数 badge 颜色
-  const matchCount = total
-  const matchTone = matchCount > 0 ? 'text-primary' : 'text-danger'
-
+  // 「更多」菜单：点击外部 / Esc 关闭
+  const closeMore = useCallback(() => setMoreOpen(false), [])
   useEffect(() => {
-    let alive = true
-    winControl.isMaximized().then((m) => alive && setMaximized(m))
-    winControl.onMaximizeChange((m) => setMaximized(m))
-    return () => {
-      alive = false
+    if (!moreOpen) return
+    const onDown = (e) => {
+      if (moreBtnRef.current?.contains(e.target)) return
+      if (moreMenuRef.current?.contains(e.target)) return
+      closeMore()
     }
-  }, [])
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeMore()
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [moreOpen, closeMore])
+
+  const openMore = () => {
+    if (moreOpen) {
+      setMoreOpen(false)
+      return
+    }
+    const r = moreBtnRef.current?.getBoundingClientRect()
+    if (r) {
+      const width = 264
+      setMorePos({ left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)), top: r.bottom + 6 })
+    }
+    setMoreOpen(true)
+  }
 
   const titleContent = () => {
     if (activeLocation && activeLocation.length > 0) {
       return (
         <>
-          <MapPin size={15} className="shrink-0 text-primary" />
+          <MapPin size={16} className="shrink-0 text-primary" />
           <span className="truncate">{activeLocation.join(' › ')}</span>
         </>
       )
@@ -119,51 +134,49 @@ export default function TopBar({
       const CatIcon = getCategoryIcon(cat)
       return (
         <>
-          <CatIcon size={15} className="shrink-0" />
+          <CatIcon size={16} className="shrink-0 text-primary" />
           <span className="truncate">{categoryDisplayName(cat, lang)}</span>
         </>
       )
     }
     return (
       <>
-        <Package size={15} className="shrink-0 text-primary" />
+        <Package size={16} className="shrink-0 text-primary" />
         <span className="truncate">{t('nav_all')}</span>
       </>
     )
   }
 
+  const matchTone = total > 0 ? 'text-text-tertiary' : 'text-danger'
+
   return (
-    <header className="glass drag-region relative z-30 flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
-      {/* 侧边栏展开/收起 */}
-      <button
-        onClick={onToggleSidebar}
-        title={sidebarCollapsed ? t('sidebar_expand') : t('sidebar_collapse')}
-        className="no-drag flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-      >
-        {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-      </button>
-
-      {/* 当前视图标题 */}
-      <h1 className="flex min-w-0 max-w-[160px] items-center gap-1.5 text-sm font-semibold tracking-tight text-text-primary">
-        {titleContent()}
-      </h1>
-
-      {/* 内联统计（上下一体，融入单行） */}
-      <div className="no-drag flex shrink-0 items-center gap-1 pl-1">
-        <InlineStat icon={Package} value={total} tone="neutral" title={t('stat_items')} />
+    <ToolbarContent title={titleContent()}>
+      <div className="hidden shrink-0 items-center gap-2.5 lg:flex">
+        <span className="hidden shrink-0 text-xs tabular-nums text-text-tertiary lg:inline">
+          {total} {t('stat_items')}
+        </span>
         {lowStock > 0 && (
-          <InlineStat icon={AlertTriangle} value={lowStock} tone="danger" title={t('stat_lowStock')} />
+          <span className="badge badge-danger hidden shrink-0 xl:inline-flex" title={t('stat_lowStock')}>
+            <AlertTriangle size={11} />
+            {t('stat_lowStock')} {lowStock}
+          </span>
         )}
         {expiringSoon > 0 && (
-          <InlineStat icon={CalendarClock} value={expiringSoon} tone="warn" title={t('stat_expiringSoon')} />
+          <span className="badge badge-warn hidden shrink-0 xl:inline-flex" title={t('stat_expiringSoon')}>
+            <CalendarClock size={11} />
+            {t('stat_expiringSoon')} {expiringSoon}
+          </span>
         )}
       </div>
 
-      {/* 搜索框 (U-03：焦点态强化 + 匹配数 badge + 关键词高亮预留) */}
-      <div className="group no-drag relative mx-auto flex w-full max-w-xl min-w-0 flex-1 px-2">
+      {/* 中部：搜索 */}
+      <div className="no-drag relative mx-auto flex w-full max-w-lg min-w-0 flex-1">
         <Search
           size={15}
-          className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-text-tertiary transition-all duration-300 group-focus-within:text-primary group-focus-within:scale-110"
+          className={cn(
+            'pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 transition-colors duration-200',
+            focused ? 'text-primary' : 'text-text-tertiary'
+          )}
         />
         <input
           ref={inputRef}
@@ -182,19 +195,15 @@ export default function TopBar({
             }
           }}
           placeholder={t('search_placeholder')}
-          className="h-9 w-full rounded-full border border-border bg-surface/60 pl-10 pr-24 text-sm text-text-primary outline-none transition-all duration-300 placeholder:text-text-tertiary hover:border-border-strong hover:bg-surface focus:border-primary/70 focus:bg-surface focus:shadow-glow focus:ring-2 focus:ring-primary/10"
+          className="h-9 w-full rounded-sm border border-border bg-surface pl-9 pr-20 text-sm text-text-primary outline-none transition-all duration-200 placeholder:text-text-tertiary hover:border-border-strong focus:border-primary focus:shadow-glow"
         />
         {keyword ? (
-          <>
-            {/* 匹配数 badge (U-03) */}
-            <span className={`absolute right-12 top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-full bg-surface-hover px-2 py-0.5 text-[11px] font-semibold tabular-nums ${matchTone} transition-all duration-300`}>
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-current" />
-              {matchCount}
-            </span>
+          <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
+            <span className={cn('text-[11px] font-medium tabular-nums', matchTone)}>{total}</span>
             <button
               type="button"
               onMouseDown={(e) => {
-                // 防止 onBlur 先于 onClick 触发导致按钮被卸载（修复"按 3 次才清空"）
+                // 防止 onBlur 先于 onClick 触发导致按钮被卸载
                 e.preventDefault()
               }}
               onClick={() => {
@@ -202,24 +211,27 @@ export default function TopBar({
                 onKeywordChange('')
                 inputRef.current?.focus()
               }}
-              className="absolute right-3 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-full text-text-tertiary transition hover:bg-danger hover:text-white"
+              className="flex h-5 w-5 items-center justify-center rounded-full text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
               title={t('search_clear')}
+              aria-label={t('search_clear')}
             >
-              <X size={12} strokeWidth={2.5} />
+              <X size={13} strokeWidth={2.5} />
             </button>
-          </>
+          </div>
         ) : (
-          <span className="absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-full bg-surface-hover px-2 py-0.5 text-[10px] font-medium text-text-tertiary opacity-0 transition-opacity duration-300 group-hover:opacity-100" title="Esc 退出">
-            <X size={9} />
+          <span className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center gap-1 sm:flex">
+            <kbd className="kbd">Ctrl</kbd>
+            <kbd className="kbd">K</kbd>
           </span>
         )}
-        {/* 搜索历史下拉（U-12：仅当输入聚焦且关键词为空时显示） */}
+
+        {/* 搜索历史下拉：仅当输入聚焦且关键词为空时显示 */}
         {focused && !keyword && history.length > 0 && createPortal(
           <div
-            ref={historyMenuRef}
-            className="fixed z-[9999] min-w-[260px] max-w-[420px] rounded-xl border border-border bg-surface p-1.5 shadow-float"
-            style={{ left: historyPos.left, top: historyPos.top, width: historyPos.width }}>
-            <div className="px-3 py-1.5 text-[10px] font-medium text-text-tertiary">{t('search_history')}</div>
+            className="menu fixed z-[9999]"
+            style={{ left: historyPos.left, top: historyPos.top, width: historyPos.width }}
+          >
+            <div className="menu-label">{t('search_history')}</div>
             {history.map((h, i) => (
               <button
                 key={i}
@@ -228,9 +240,9 @@ export default function TopBar({
                   onKeywordChange(h)
                   setFocused(true)
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-sm text-text-secondary transition hover:bg-surface-hover hover:text-text-primary"
+                className="menu-item"
               >
-                <Search size={12} className="shrink-0 text-text-tertiary" />
+                <Search size={13} className="shrink-0 text-text-tertiary" />
                 <span className="truncate">{h}</span>
               </button>
             ))}
@@ -239,179 +251,105 @@ export default function TopBar({
         )}
       </div>
 
-      {/* 右侧操作区 */}
+      {/* 右侧：主操作 */}
       <div className="no-drag flex shrink-0 items-center gap-1.5">
-        <div className="relative">
-          <button
-            ref={exportBtnRef}
-            onClick={() => {
-              setExportOpen((v) => {
-                if (!v && exportBtnRef.current) {
-                  const r = exportBtnRef.current.getBoundingClientRect()
-                  setExportPos({ left: r.right - 176, top: r.bottom + 6 })
-                }
-                return !v
-              })
-            }}
-            onBlur={() => setTimeout(() => setExportOpen(false), 150)}
-            className="flex h-8 items-center gap-1 rounded-lg border border-border bg-surface/60 px-2.5 text-xs font-medium text-text-secondary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-          >
-            <Download size={14} />
-            <ChevronDown size={12} className={cn('transition-transform', exportOpen && 'rotate-180')} />
-          </button>
-          {exportOpen && createPortal(
-            <div
-              className="fixed z-[9999] w-44 overflow-hidden rounded-xl border border-border bg-surface p-1.5 shadow-float"
-              style={{ left: exportPos.left, top: exportPos.top }}>
-              <button
-                onMouseDown={onImport}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text-secondary transition hover:bg-surface-hover"
-              >
-                <Upload size={14} className="text-primary" />
-                {t('btn_import')} JSON
-              </button>
-              <div className="my-1 h-px bg-border" />
-              <button
-                onMouseDown={onExportJSON}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text-secondary transition hover:bg-surface-hover"
-              >
-                <FileJson size={14} className="text-primary" />
-                {t('export_json')}
-              </button>
-              <button
-                onMouseDown={onExportCSV}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text-secondary transition hover:bg-surface-hover"
-              >
-                <FileSpreadsheet size={14} className="text-primary" />
-                {t('export_csv')}
-              </button>
-              <div className="my-1 h-px bg-border" />
-              <button
-                onMouseDown={onExportSelected}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text-secondary transition hover:bg-surface-hover"
-              >
-                <CheckSquare size={14} className="text-primary" />
-                {t('export_selected')}
-              </button>
-              <button
-                onMouseDown={onExportReport}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text-secondary transition hover:bg-surface-hover"
-              >
-                <AlertTriangle size={14} className="text-amber-500" />
-                {t('export_report')}
-              </button>
-            </div>,
-            document.body
-          )}
-        </div>
-
         <button
           onClick={onToggleBulk}
           title={t('bulk_select')}
-          className={cn(
-            'flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-smooth',
-            bulkMode
-              ? 'border-primary/40 bg-primary-soft text-primary shadow-sm'
-              : 'border-border bg-surface/60 text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-          )}
+          className={cn('btn btn-sm', bulkMode ? 'btn-soft' : 'btn-ghost')}
         >
-          {bulkMode ? <CheckSquare size={14} /> : <Square size={14} />}
-          {t('bulk_select')}
+          {bulkMode ? <CheckSquare size={15} /> : <Square size={15} />}
+          <span className="hidden md:inline">{t('bulk_select')}</span>
         </button>
 
-        {/* 密度三段选择器：显式展示当前档位，替代原先的隐形循环按钮 */}
+        <button
+          ref={moreBtnRef}
+          onClick={openMore}
+          title={t('nav_more')}
+          aria-label={t('nav_more')}
+          aria-expanded={moreOpen}
+          className={cn('btn btn-icon btn-sm', moreOpen ? 'btn-soft' : 'btn-ghost')}
+        >
+          <MoreHorizontal size={17} />
+        </button>
+
+        <button onClick={onAdd} className="btn btn-primary btn-sm">
+          <Plus size={16} strokeWidth={2.5} />
+          <span className="hidden sm:inline">{t('btn_add')}</span>
+        </button>
+      </div>
+
+
+      {/* 「更多」菜单 */}
+      {moreOpen && createPortal(
         <div
-          className="flex h-8 items-center overflow-hidden rounded-lg border border-border bg-surface/60 p-0.5"
-          role="group"
-          aria-label={t('density_toggle')}
+          ref={moreMenuRef}
+          className="menu fixed z-[9999] w-64"
+          style={{ left: morePos.left, top: morePos.top }}
         >
-          {[
-            { key: 'compact', label: t('density_compact') },
-            { key: 'medium', label: t('density_medium') },
-            { key: 'relaxed', label: t('density_relaxed') }
-          ].map((d) => (
-            <button
-              key={d.key}
-              onClick={() => onDensityChange(d.key)}
-              aria-pressed={density === d.key}
-              title={`${t('density_toggle')}: ${d.label}`}
-              className={cn(
-                'flex h-7 items-center rounded-md px-2 text-[11px] font-medium transition-smooth',
-                density === d.key
-                  ? 'bg-primary text-white shadow-sm'
-                  : 'text-text-tertiary hover:bg-surface-hover hover:text-text-primary'
-              )}
-            >
-              {d.label}
-            </button>
-          ))}
-        </div>
+          <div className="menu-label">{t('topbar_importExport')}</div>
+          <button className="menu-item" onClick={() => { closeMore(); onImport() }}>
+            <Upload size={15} className="shrink-0 text-text-tertiary" />
+            {t('btn_import')} JSON
+          </button>
+          <button className="menu-item" onClick={() => { closeMore(); onExportJSON() }}>
+            <FileJson size={15} className="shrink-0 text-text-tertiary" />
+            {t('export_json')}
+          </button>
+          <button className="menu-item" onClick={() => { closeMore(); onExportCSV() }}>
+            <FileSpreadsheet size={15} className="shrink-0 text-text-tertiary" />
+            {t('export_csv')}
+          </button>
+          <button className="menu-item" onClick={() => { closeMore(); onExportSelected() }}>
+            <Download size={15} className="shrink-0 text-text-tertiary" />
+            {t('export_selected')}
+          </button>
+          <button className="menu-item" onClick={() => { closeMore(); onExportReport() }}>
+            <AlertTriangle size={15} className="shrink-0 text-warn" />
+            {t('export_report')}
+          </button>
 
-        <button
-          onClick={onToggleNotif}
-          title={notifOn ? t('notify_disabled') : t('notify_enabled')}
-          className={cn(
-            'flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-smooth',
-            notifOn
-              ? 'border-primary/40 bg-primary-soft text-primary shadow-sm'
-              : 'border-border bg-surface/60 text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-          )}
-        >
-          <Bell size={14} />
-          {notifOn ? t('notify_enabled') : t('notify_disabled')}
-        </button>
+          <div className="menu-sep" />
+          <div className="menu-label">{t('density_toggle')}</div>
+          <div className="px-2 pb-1.5 pt-0.5">
+            <div className="segmented w-full" role="group" aria-label={t('density_toggle')}>
+              {[
+                { key: 'compact', label: t('density_compact') },
+                { key: 'medium', label: t('density_medium') },
+                { key: 'relaxed', label: t('density_relaxed') }
+              ].map((d) => (
+                <button
+                  key={d.key}
+                  onClick={() => onDensityChange(d.key)}
+                  data-active={density === d.key}
+                  aria-pressed={density === d.key}
+                  className="segmented-item flex-1"
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-        <button
-          onClick={onAdd}
-          className="flex h-8 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-medium text-white shadow-sm transition-smooth hover:bg-primary-hover hover:shadow-card"
-        >
-          <Plus size={15} strokeWidth={2.5} />
-          {t('btn_add')}
-        </button>
-      </div>
-
-      {/* 窗口控制按钮 */}
-      <div className="no-drag flex shrink-0 items-center gap-0.5 pl-1.5">
-        <button
-          onClick={() => winControl.minimize()}
-          title={t('win_minimize')}
-          className="flex h-8 w-8 items-center justify-center rounded-md text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-        >
-          <Minus size={15} />
-        </button>
-        <button
-          onClick={() => winControl.maximize()}
-          title={maximized ? t('win_restore') : t('win_maximize')}
-          className="flex h-8 w-8 items-center justify-center rounded-md text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-        >
-          {maximized ? <Copy size={13} /> : <Square size={13} />}
-        </button>
-        <button
-          onClick={() => winControl.close()}
-          title={t('win_close')}
-          className="flex h-8 w-8 items-center justify-center rounded-md text-text-tertiary transition-smooth hover:bg-danger hover:text-white"
-        >
-          <X size={15} />
-        </button>
-      </div>
-    </header>
-  )
-}
-
-/** 内联统计：无背景，仅图标+数字，融入顶栏单行 */
-function InlineStat({ icon: Icon, value, tone, title }) {
-  const tones = {
-    neutral: 'text-text-tertiary',
-    danger: 'text-danger',
-    warn: 'text-warn'
-  }
-  return (
-    <span
-      title={title}
-      className={cn('flex items-center gap-0.5 rounded-md px-1.5 py-1 text-xs font-medium tabular-nums', tones[tone])}
-    >
-      <Icon size={13} />
-      {value}
-    </span>
+          <div className="menu-sep" />
+          <button
+            className="menu-item"
+            onClick={() => { onToggleNotif(); closeMore() }}
+            title={notifOn ? t('notify_enabled') : t('notify_disabled')}
+          >
+            {notifOn ? (
+              <Bell size={15} className="shrink-0 text-primary" />
+            ) : (
+              <BellOff size={15} className="shrink-0 text-text-tertiary" />
+            )}
+            <span className="flex-1">{t('notify_expiryTitle')}</span>
+            <span className={cn('badge', notifOn ? 'badge-primary' : '')}>
+              {notifOn ? t('notify_enabled') : t('notify_disabled')}
+            </span>
+          </button>
+        </div>,
+        document.body
+      )}
+    </ToolbarContent>
   )
 }

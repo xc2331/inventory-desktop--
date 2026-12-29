@@ -1,6 +1,7 @@
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useState, useEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { X, Folder, ChevronRight, MapPin, Image as ImageIcon, Upload, FolderOpen, Smartphone, Sparkles, Receipt, Boxes, Wand2, Loader2, AlertTriangle, Check, Images } from 'lucide-react'
+import { X, Folder, ChevronRight, MapPin, Image as ImageIcon, FolderOpen, Smartphone, Sparkles, Receipt, Boxes, Wand2, Loader2, AlertTriangle, Check, Trash2 } from 'lucide-react'
 import { useI18n } from '../lib/i18n'
 import { categoryDisplayName, buildLocationTree, locationParts, pickImage, pickImages, startQRUpload, stopQRUpload, onQRUploadImage, recognizeImageWithAI, recognizeBatchWithAI, getAIConfig, ocrItem } from '../lib/api'
 import { compressImageToBase64 } from '../lib/imageCompress'
@@ -102,6 +103,8 @@ export default function ItemForm({ initial, categories, locations, lang, onSave,
       _locId: locId
     }
   })
+  const baseline = useRef(form)
+  useUnsavedChanges(JSON.stringify(form) !== JSON.stringify(baseline.current))
   const [errors, setErrors] = useState({})
   // UX-05 表单即时校验：touched 追踪 + blur 校验 + 抖动 + 红色边框
   const [touched, setTouched] = useState({})
@@ -732,389 +735,376 @@ export default function ItemForm({ initial, categories, locations, lang, onSave,
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: 0.25, ease: EASE }}
-      className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-sm"
+      transition={{ duration: 0.2, ease: EASE }}
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <motion.form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        initial={{ opacity: 0, y: 40, scale: 0.98 }}
+        initial={{ opacity: 0, y: 24, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, y: 20, scale: 0.98 }}
-        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-        className="absolute inset-0 overflow-y-auto bg-surface"
+        exit={{ opacity: 0, y: 12, scale: 0.98 }}
+        transition={{ duration: 0.28, ease: EASE }}
+        className="flex max-h-[calc(100vh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-float"
       >
         {/* 头部 */}
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-surface/95 px-5 py-3.5 backdrop-blur">
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-6 py-4">
           <h2 className="text-base font-semibold text-text-primary">
             {initial ? t('form_editTitle') : t('form_addTitle')}
           </h2>
-          <motion.button
+          <button
             type="button"
-            whileTap={{ scale: 0.9 }}
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
+            className="btn btn-ghost btn-icon btn-sm"
+            aria-label={t('close')}
           >
             <X size={17} />
-          </motion.button>
+          </button>
         </div>
 
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, delay: 0.1, ease: EASE }}
-          className="p-5"
-        >
-          <div className="grid grid-cols-2 gap-3.5">
-              <Field label={t('f_name')} required error={errors.name} className="col-span-2" dataField="name">
-                <input type="text" data-field="name" value={form.name} onChange={(e) => { set('name', e.target.value); if (errors.name) setErrors((p) => ({...p, name: ''})) }} onBlur={() => validateField('name')} className="input" autoFocus />
-              </Field>
+        {/* 主体：按用途分组成块 */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          {/* ── 基本信息 ── */}
+          <Section title={t('form_section_basic')}>
+            <Field label={t('f_name')} required error={errors.name} className="col-span-2">
+              <input
+                type="text"
+                data-field="name"
+                value={form.name}
+                onChange={(e) => { set('name', e.target.value); if (errors.name) setErrors((p) => ({ ...p, name: '' })) }}
+                onBlur={() => validateField('name')}
+                className={cn('input', errors.name && 'input-error')}
+                autoFocus
+              />
+            </Field>
 
-              <Field label={t('f_category')} required error={errors.category} dataField="category">
-                <select data-field="category" value={form.category} onChange={(e) => { set('category', e.target.value); if (errors.category) setErrors((p) => ({...p, category: ''})) }} onBlur={() => validateField('category')} className="input">
-                  <option value="">{t('f_selectCategory')}</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.key}>
-                      {categoryDisplayName(c, lang)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+            <Field label={t('f_category')} required error={errors.category}>
+              <select
+                data-field="category"
+                value={form.category}
+                onChange={(e) => { set('category', e.target.value); if (errors.category) setErrors((p) => ({ ...p, category: '' })) }}
+                onBlur={() => validateField('category')}
+                className={cn('input', errors.category && 'input-error')}
+              >
+                <option value="">{t('f_selectCategory')}</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.key}>
+                    {categoryDisplayName(c, lang)}
+                  </option>
+                ))}
+              </select>
+            </Field>
 
-              <Field label={t('f_itemNo')}>
-                <input
-                  type="text"
-                  value={form.item_no}
-                  onChange={(e) => set('item_no', e.target.value)}
-                  className="input"
-                  placeholder={initial ? '' : 'WP-YYYYMMDD-NNN'}
-                />
-                {!initial && (
-                  <span className="mt-1 block text-[11px] text-text-tertiary">{t('f_itemNo_auto')}</span>
-                )}
-              </Field>
+            <Field label={t('f_itemNo')}>
+              <input
+                type="text"
+                value={form.item_no}
+                onChange={(e) => set('item_no', e.target.value)}
+                className="input"
+                placeholder={initial ? '' : 'WP-YYYYMMDD-NNN'}
+              />
+              {!initial && <span className="field-hint block">{t('f_itemNo_auto')}</span>}
+            </Field>
+          </Section>
 
-              {/* 位置选择器 */}
-              <Field label={t('f_position')} className="col-span-2">
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setTreeOpen((o) => !o)}
-                    className="input flex items-center justify-between text-left"
-                  >
-                    <span className={form.location ? 'flex items-center gap-1.5 text-text-secondary' : 'flex items-center gap-1.5 text-text-tertiary'}>
-                      <MapPin size={14} />
-                      {form.location || t('f_pickLocation')}
-                    </span>
-                    <motion.span animate={{ rotate: treeOpen ? 90 : 0 }} transition={{ duration: 0.2, ease: EASE }}>
-                      <ChevronRight size={15} className="text-text-tertiary" />
-                    </motion.span>
-                  </button>
-                  <AnimatePresence>
-                    {treeOpen && (
-                      <motion.div
-                        initial={{ opacity: 0, y: -4, height: 0 }}
-                        animate={{ opacity: 1, y: 0, height: 'auto' }}
-                        exit={{ opacity: 0, height: 0 }}
-                        transition={{ duration: 0.22, ease: EASE }}
-                        className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-float"
-                      >
-                        {tree.length === 0 && (
-                          <div className="px-3 py-2 text-xs text-text-tertiary">{t('loc_empty')}</div>
-                        )}
-                        {tree.map((node) => (
-                          <LocationTreeNode key={node.id} node={node} depth={0} selectedId={form._locId} onSelect={pickLocation} />
-                        ))}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-                <div className="mt-2 grid grid-cols-3 gap-2">
-                  <MiniField label={t('f_room')} error={errors.room} dataField="room">
-                    <input type="text" data-field="room" value={form.room} onChange={(e) => { set('room', e.target.value); if (errors.room) setErrors((p) => ({...p, room: ''})) }} onBlur={() => validateField('room')} className="input" />
-                  </MiniField>
-                  <MiniField label={t('f_position')} error={errors.position} dataField="position">
-                    <input type="text" data-field="position" value={form.position} onChange={(e) => { set('position', e.target.value); if (errors.position) setErrors((p) => ({...p, position: ''})) }} onBlur={() => validateField('position')} className="input" />
-                  </MiniField>
-                  <MiniField label={t('f_location')}>
-                    <input type="text" value={form.location} onChange={(e) => set('location', e.target.value)} className="input" />
-                  </MiniField>
-                </div>
-                <p className="mt-1.5 text-[11px] text-text-tertiary">{t('f_orManual')}</p>
-              </Field>
-
-              <Field label={t('f_quantity')} error={errors.quantity} dataField="quantity">
-                <input type="number" data-field="quantity" min="0" value={form.quantity} onChange={(e) => { set('quantity', e.target.value); if (errors.quantity) setErrors((p) => ({...p, quantity: ''})) }} onBlur={() => validateField('quantity')} className="input" />
-              </Field>
-
-              <Field label={t('f_minQuantity')}>
-                <input type="number" min="0" value={form.min_quantity} onChange={(e) => set('min_quantity', e.target.value)} className="input" />
-              </Field>
-
-              <Field label={t('f_expiry')}>
-                <input type="date" value={form.expiry_date} onChange={(e) => set('expiry_date', e.target.value)} className="input" />
-              </Field>
-
-              <Field label={t('f_photo')} className="col-span-2">
-                <div
-                  onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
-                  onDragLeave={() => setDragOver(false)}
-                  onDrop={handleDrop}
-                  className={cn(
-                    'flex flex-col gap-3 rounded-xl border-2 border-dashed p-3 transition-smooth',
-                    dragOver
-                      ? 'border-primary bg-primary-soft/40'
-                      : 'border-border bg-surface hover:border-border-strong'
-                  )}
+          {/* ── 存放位置 ── */}
+          <Section title={t('form_section_location')}>
+            <Field label={t('f_position')} className="col-span-2">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setTreeOpen((o) => !o)}
+                  className="input flex items-center justify-between text-left"
                 >
-                  <div className="flex items-center gap-3">
-                    {(photoPreview || form.photo) ? (
-                      <img
-                        src={toPhotoSrc(photoPreview || form.photo)}
-                        alt="preview"
-                        className="h-14 w-14 shrink-0 rounded-lg object-cover ring-1 ring-border"
-                        onError={(e) => { e.target.style.display = 'none' }}
-                      />
-                    ) : (
-                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-bg text-text-tertiary">
-                        <ImageIcon size={22} />
-                      </div>
+                  <span className={form.location ? 'flex items-center gap-1.5 text-text-primary' : 'flex items-center gap-1.5 text-text-tertiary'}>
+                    <MapPin size={14} />
+                    {form.location || t('f_pickLocation')}
+                  </span>
+                  <ChevronRight size={15} className={cn('text-text-tertiary transition-transform duration-200', treeOpen && 'rotate-90')} />
+                </button>
+                <AnimatePresence>
+                  {treeOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4, height: 0 }}
+                      animate={{ opacity: 1, y: 0, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.2, ease: EASE }}
+                      className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-md border border-border bg-surface p-1 shadow-float"
+                    >
+                      {tree.length === 0 && (
+                        <div className="px-3 py-2 text-xs text-text-tertiary">{t('loc_empty')}</div>
+                      )}
+                      {tree.map((node) => (
+                        <LocationTreeNode key={node.id} node={node} depth={0} selectedId={form._locId} onSelect={pickLocation} />
+                      ))}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+              <div className="mt-2.5 grid grid-cols-3 gap-2.5">
+                <MiniField label={t('f_room')} error={errors.room}>
+                  <input
+                    type="text"
+                    data-field="room"
+                    value={form.room}
+                    onChange={(e) => { set('room', e.target.value); if (errors.room) setErrors((p) => ({ ...p, room: '' })) }}
+                    onBlur={() => validateField('room')}
+                    className={cn('input', errors.room && 'input-error')}
+                  />
+                </MiniField>
+                <MiniField label={t('f_position')} error={errors.position}>
+                  <input
+                    type="text"
+                    data-field="position"
+                    value={form.position}
+                    onChange={(e) => { set('position', e.target.value); if (errors.position) setErrors((p) => ({ ...p, position: '' })) }}
+                    onBlur={() => validateField('position')}
+                    className={cn('input', errors.position && 'input-error')}
+                  />
+                </MiniField>
+                <MiniField label={t('f_location')}>
+                  <input type="text" value={form.location} onChange={(e) => set('location', e.target.value)} className="input" />
+                </MiniField>
+              </div>
+              <p className="field-hint">{t('f_orManual')}</p>
+            </Field>
+          </Section>
+
+          {/* ── 库存与保质期 ── */}
+          <Section title={t('form_section_stock')}>
+            <Field label={t('f_quantity')} error={errors.quantity}>
+              <input
+                type="number"
+                data-field="quantity"
+                min="0"
+                value={form.quantity}
+                onChange={(e) => { set('quantity', e.target.value); if (errors.quantity) setErrors((p) => ({ ...p, quantity: '' })) }}
+                onBlur={() => validateField('quantity')}
+                className={cn('input', errors.quantity && 'input-error')}
+              />
+            </Field>
+
+            <Field label={t('f_minQuantity')}>
+              <input type="number" min="0" value={form.min_quantity} onChange={(e) => set('min_quantity', e.target.value)} className="input" />
+            </Field>
+
+            <Field label={t('f_expiry')}>
+              <input type="date" value={form.expiry_date} onChange={(e) => set('expiry_date', e.target.value)} className="input" />
+            </Field>
+          </Section>
+
+          {/* ── 图片与识别 ── */}
+          <Section title={t('form_section_photo')}>
+            <Field label={t('f_photo')} className="col-span-2">
+              <div
+                onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={handleDrop}
+                className={cn(
+                  'flex flex-col gap-3 rounded-md border border-dashed p-3.5 transition-smooth',
+                  dragOver
+                    ? 'border-primary bg-primary-soft/50'
+                    : 'border-border-strong bg-bg/50 hover:border-primary/60'
+                )}
+              >
+                <div className="flex items-start gap-3">
+                  {(photoPreview || form.photo) ? (
+                    <img
+                      src={toPhotoSrc(photoPreview || form.photo)}
+                      alt="preview"
+                      className="h-16 w-16 shrink-0 rounded-sm object-cover ring-1 ring-border"
+                      onError={(e) => { e.target.style.display = 'none' }}
+                    />
+                  ) : (
+                    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-sm bg-surface text-text-tertiary ring-1 ring-border">
+                      <ImageIcon size={22} />
+                    </div>
+                  )}
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <input
+                      type="text"
+                      value={form.photo}
+                      onChange={(e) => {
+                        set('photo', e.target.value)
+                        setPhotoHint('')
+                      }}
+                      placeholder={t('f_photo_dragHint')}
+                      className="input py-1.5 text-xs"
+                    />
+                    {(() => {
+                      // 批量拖拽：从 photoHint 正则提取进度；否则用单张进度
+                      const m = photoHint.match(/压缩中…\s*(\d+)\/(\d+)/)
+                      const pct = m ? Math.round(parseInt(m[1]) / parseInt(m[2]) * 100) : null
+                      const value = pct !== null ? pct : singleProgress > 0 ? singleProgress : null
+                      if (value === null) return null
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] text-text-tertiary">{t('photo_compressing')}</span>
+                            <span className="text-[11px] font-medium tabular-nums text-primary">{value}%</span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-surface-hover">
+                            <motion.div
+                              className="h-full rounded-full bg-primary"
+                              initial={{ width: 0 }}
+                              animate={{ width: `${value}%` }}
+                              transition={{ duration: 0.3, ease: EASE }}
+                            />
+                          </div>
+                        </div>
+                      )
+                    })()}
+                    {photoHint && !photoHint.includes('压缩中') && (
+                      <p className={cn('text-[11px]', photoHint.includes('失败') || photoHint.includes('超过') ? 'text-danger' : 'text-text-tertiary')}>
+                        {photoHint}
+                      </p>
                     )}
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <input
-                        type="text"
-                        value={form.photo}
-                        onChange={(e) => {
-                          set('photo', e.target.value)
-                          setPhotoHint('')
-                        }}
-                        placeholder={t('f_photo_dragHint')}
-                        className="input h-8 py-1 text-xs"
-                      />
-                      {(() => {
-                        // 批量拖拽：从 photoHint 正则提取进度
-                        const m = photoHint.match(/压缩中…\s*(\d+)\/(\d+)/)
-                        if (m) {
-                          const pct = Math.round(parseInt(m[1]) / parseInt(m[2]) * 100)
-                          return (
-                            <motion.div
-                              key={`prog-${pct}`}
-                              initial={{ opacity: 0 }}
-                              animate={{ opacity: 1 }}
-                              className="mt-1 space-y-0.5"
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="text-[11px] text-text-tertiary">{t('photo_compressing')}</span>
-                                <span className="text-[11px] font-medium text-primary tabular-nums">{pct}%</span>
-                              </div>
-                              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                                <motion.div
-                                  className="h-full rounded-full bg-gradient-to-r from-primary to-primary/70"
-                                  initial={{ width: 0 }}
-                                  animate={{ width: `${pct}%` }}
-                                  transition={{ duration: 0.3, ease: EASE }}
-                                />
-                              </div>
-                            </motion.div>
-                          )
-                        }
-                        // 单张上传：使用 singleProgress 状态
-                        if (singleProgress > 0) {
-                          return (
-                            <motion.div
-                              key={`sp-${singleProgress}`}
-                              initial={{ opacity: 0 }}
-                              animate={{ opacity: 1 }}
-                              className="mt-1 space-y-0.5"
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="text-[11px] text-text-tertiary">{t('photo_compressing')}</span>
-                                <span className="text-[11px] font-medium text-primary tabular-nums">{singleProgress}%</span>
-                              </div>
-                              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                                <motion.div
-                                  className="h-full rounded-full bg-gradient-to-r from-primary to-primary/70"
-                                  initial={{ width: 0 }}
-                                  animate={{ width: `${singleProgress}%` }}
-                                  transition={{ duration: 0.3, ease: EASE }}
-                                />
-                              </div>
-                            </motion.div>
-                          )
-                        }
-                        return null
-                      })()}
-                      {photoHint && !photoHint.includes('压缩中') && (
-                        <p className={cn('text-[11px]', photoHint.includes('失败') || photoHint.includes('超过') ? 'text-danger' : 'text-text-tertiary')}>
-                          {photoHint}
-                        </p>
+                    {origFileSizeKB !== null && (
+                      <p className="flex items-center gap-1.5 rounded-sm bg-warn-soft px-2 py-1 text-[11px] font-medium text-warn">
+                        <AlertTriangle size={12} />
+                        {t('form_largeFile', { size: origFileSizeKB })}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <button type="button" onClick={handleBrowse} className="btn btn-secondary btn-xs">
+                        <FolderOpen size={12} />
+                        {t('f_photo_browse')}
+                      </button>
+                      <button type="button" onClick={handleRecognize} disabled={aiState.status === 'loading'} className="btn btn-soft btn-xs">
+                        {aiState.status === 'loading' ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
+                        {aiState.status === 'loading' ? t('ai_recognize_loading') : t('ai_recognize_btn')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleOcr}
+                        disabled={ocrState.status === 'loading' || !form.id}
+                        className="btn btn-secondary btn-xs"
+                        title={form.id ? t('ocr_btn') : '请先保存物品'}
+                      >
+                        {ocrState.status === 'loading' ? <Loader2 size={12} className="animate-spin" /> : <Receipt size={12} />}
+                        {ocrState.status === 'loading' ? t('ocr_loading') : t('ocr_btn')}
+                      </button>
+                      <button type="button" onClick={qrState.status === 'idle' ? startQR : refreshQR} className="btn btn-secondary btn-xs">
+                        <Smartphone size={12} />
+                        {qrState.status === 'idle' ? t('qrUpload_start') : t('qrUpload_refresh')}
+                      </button>
+                      {qrState.status !== 'idle' && (
+                        <button type="button" onClick={stopQR} className="btn btn-danger-ghost btn-xs">
+                          <X size={12} />
+                          {t('qrUpload_stop')}
+                        </button>
                       )}
-                      {origFileSizeKB !== null && (
-                        <p className="flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
-                          <AlertTriangle size={12} />
-                          {t('form_largeFile', { size: origFileSizeKB })}
-                        </p>
+                      {form.photo && (
+                        <button type="button" onClick={() => set('photo', '')} className="btn btn-danger-ghost btn-xs">
+                          <Trash2 size={12} />
+                          {t('btn_delete')}
+                        </button>
                       )}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleBrowse}
-                          className="flex items-center gap-1 rounded-md bg-surface-hover px-2 py-1 text-[11px] font-medium text-text-secondary transition-smooth hover:bg-surface-active hover:text-text-primary"
-                        >
-                          <FolderOpen size={12} />
-                          {t('f_photo_browse')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleRecognize}
-                          disabled={aiState.status === 'loading'}
-                          className="flex items-center gap-1 rounded-md bg-primary-soft px-2 py-1 text-[11px] font-medium text-primary transition-smooth hover:bg-primary-soft/80 disabled:opacity-60"
-                        >
-                          {aiState.status === 'loading' ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
-                          {aiState.status === 'loading' ? t('ai_recognize_loading') : t('ai_recognize_btn')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleOcr}
-                          disabled={ocrState.status === 'loading' || !form.id}
-                          className="flex items-center gap-1 rounded-md bg-surface-hover px-2 py-1 text-[11px] font-medium text-text-secondary transition-smooth hover:bg-surface-active hover:text-text-primary disabled:opacity-60"
-                          title={form.id ? t('ocr_btn') : '请先保存物品'}
-                        >
-                          {ocrState.status === 'loading' ? <Loader2 size={12} className="animate-spin" /> : <Receipt size={12} />}
-                          {ocrState.status === 'loading' ? t('ocr_loading') : t('ocr_btn')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={qrState.status === 'idle' ? startQR : refreshQR}
-                          className="flex items-center gap-1 rounded-md bg-surface-hover px-2 py-1 text-[11px] font-medium text-text-secondary transition-smooth hover:bg-surface-active hover:text-text-primary"
-                        >
-                          <Smartphone size={12} />
-                          {qrState.status === 'idle' ? t('qrUpload_start') : t('qrUpload_refresh')}
-                        </button>
-                        {qrState.status !== 'idle' && (
-                          <button
-                            type="button"
-                            onClick={stopQR}
-                            className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-text-tertiary transition-smooth hover:text-danger"
-                          >
-                            <X size={12} />
-                            {t('qrUpload_stop')}
-                          </button>
-                        )}
-                        {form.photo && (
-                          <button
-                            type="button"
-                            onClick={() => set('photo', '')}
-                            className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-text-tertiary transition-smooth hover:text-danger"
-                          >
-                            <X size={12} />
-                            {t('btn_delete')}
-                          </button>
-                        )}
-                      </div>
                     </div>
                   </div>
-
-                  {qrState.url && (
-                    <div className="flex items-center gap-4 rounded-xl bg-bg p-3">
-                      {/* 本地离线生成二维码：不再把含 token 的上传地址发给第三方服务 */}
-                      <QRImage url={qrState.url} width={96} className="h-24 w-24 shrink-0" />
-                      <div className="flex-1">
-                        <p className="text-xs font-medium text-text-secondary">{t('qrUpload_title')}</p>
-                        <p className="mt-1 text-[11px] text-text-tertiary">{t('qrUpload_desc')}</p>
-                        <p className={cn('mt-1 text-[11px] font-medium', qrState.status === 'success' ? 'text-primary' : 'text-text-tertiary')}>
-                          {qrState.status === 'success' ? t('qrUpload_success') : t('qrUpload_waiting')}
-                        </p>
-                        <p className="mt-1 text-[10px] text-text-tertiary/70">{t('qrUpload_tip')}</p>
-                      </div>
-                    </div>
-                  )}
                 </div>
-              </Field>
 
-              <Field label={t('f_tags')} className="col-span-2">
-                <TagBlock
-                  value={form.tags}
-                  onChange={(arr) => set('tags', JSON.stringify(arr))}
-                  categories={categories}
-                  lang={lang}
-                />
-              </Field>
-
-              <Field label={t('f_notes')} className="col-span-2">
-                <textarea
-                  value={form.notes}
-                  onChange={(e) => set('notes', e.target.value)}
-                  rows={3}
-                  className="input resize-none"
-                  placeholder={t('f_notes')}
-                />
-              </Field>
-
-              {ocrState.text || ocrState.status === 'loading' || ocrState.status === 'error' ? (
-                <Field label={t('ocr_section_title')} className="col-span-2">
-                  {ocrState.status === 'loading' && (
-                    <div className="flex items-center gap-2 rounded-md border border-border bg-bg px-3 py-2 text-[12px] text-text-tertiary">
-                      <Loader2 size={14} className="animate-spin" />
-                      {t('ocr_loading')}
+                {qrState.url && (
+                  <div className="flex items-center gap-4 rounded-md bg-surface p-3 ring-1 ring-border">
+                    {/* 本地离线生成二维码：不再把含 token 的上传地址发给第三方服务 */}
+                    <QRImage url={qrState.url} width={96} className="h-24 w-24 shrink-0" />
+                    <div className="flex-1">
+                      <p className="text-xs font-medium text-text-secondary">{t('qrUpload_title')}</p>
+                      <p className="mt-1 text-[11px] text-text-tertiary">{t('qrUpload_desc')}</p>
+                      <p className={cn('mt-1 text-[11px] font-medium', qrState.status === 'success' ? 'text-primary' : 'text-text-tertiary')}>
+                        {qrState.status === 'success' ? t('qrUpload_success') : t('qrUpload_waiting')}
+                      </p>
+                      <p className="mt-1 text-[10px] text-text-tertiary/70">{t('qrUpload_tip')}</p>
                     </div>
-                  )}
-                  {ocrState.status === 'error' && (
-                    <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger">
-                      {ocrState.error || t('ocr_error')}
-                    </div>
-                  )}
-                  {ocrState.text ? (
-                    <div className="rounded-md border border-border bg-bg px-3 py-2 text-[12px] leading-relaxed text-text-secondary whitespace-pre-wrap max-h-40 overflow-y-auto">
-                      {ocrState.text}
-                    </div>
-                  ) : null}
-                </Field>
-              ) : null}
-
-              <Field label={t('f_consumeRate')} className="col-span-2 sm:col-span-1">
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.consume_rate}
-                  onChange={(e) => set('consume_rate', e.target.value)}
-                  className="input"
-                />
-                <span className="mt-1 block text-[11px] text-text-tertiary">{t('f_consumeRateHint')}</span>
-              </Field>
-
-              <div className="col-span-2 grid grid-cols-2 gap-3">
-                <Field label={t('f_consumeUnit')}>
-                  <select value={form.consume_unit} onChange={(e) => set('consume_unit', e.target.value)} className="input">
-                    <option value="day">{t('f_consumeUnit_day')}</option>
-                    <option value="week">{t('f_consumeUnit_week')}</option>
-                    <option value="month">{t('f_consumeUnit_month')}</option>
-                  </select>
-                </Field>
-                <Field label={t('f_consumeStart')}>
-                  <input type="date" value={form.consume_start_at} onChange={(e) => set('consume_start_at', e.target.value)} className="input" />
-                </Field>
+                  </div>
+                )}
               </div>
+            </Field>
+          </Section>
 
-              {/* AI 能力入口 */}
-              <div className="col-span-2 rounded-xl border border-primary/20 bg-primary-soft/40 p-3">
-                <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-primary">
-                  <Sparkles size={14} />
-                  {t('ai_title')}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <AIBadge icon={Boxes} label={t('ai_recognize')} active />
-                  <AIBadge icon={Boxes} label={`${t('ai_segment')} · ${t('ai_plan_badge')}`} />
-                  <AIBadge icon={Receipt} label={`${t('ai_receipt')} · ${t('ai_plan_badge')}`} />
-                </div>
-                <p className="mt-2 text-[11px] text-text-tertiary">{t('ai_coming')}</p>
-              </div>
+          {/* ── 备注 · 标签 · 消耗 ── */}
+          <Section title={t('form_section_extra')}>
+            <Field label={t('f_tags')} className="col-span-2">
+              <TagBlock
+                value={form.tags}
+                onChange={(arr) => set('tags', JSON.stringify(arr))}
+                categories={categories}
+                lang={lang}
+              />
+            </Field>
+
+            <Field label={t('f_notes')} className="col-span-2">
+              <textarea
+                value={form.notes}
+                onChange={(e) => set('notes', e.target.value)}
+                rows={3}
+                className="input resize-none"
+                placeholder={t('f_notes')}
+              />
+            </Field>
+
+            <Field label={t('f_consumeRate')}>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.consume_rate}
+                onChange={(e) => set('consume_rate', e.target.value)}
+                className="input"
+              />
+              <span className="field-hint block">{t('f_consumeRateHint')}</span>
+            </Field>
+
+            <Field label={t('f_consumeUnit')}>
+              <select value={form.consume_unit} onChange={(e) => set('consume_unit', e.target.value)} className="input">
+                <option value="day">{t('f_consumeUnit_day')}</option>
+                <option value="week">{t('f_consumeUnit_week')}</option>
+                <option value="month">{t('f_consumeUnit_month')}</option>
+              </select>
+            </Field>
+
+            <Field label={t('f_consumeStart')}>
+              <input type="date" value={form.consume_start_at} onChange={(e) => set('consume_start_at', e.target.value)} className="input" />
+            </Field>
+
+            {ocrState.text || ocrState.status === 'loading' || ocrState.status === 'error' ? (
+              <Field label={t('ocr_section_title')} className="col-span-2">
+                {ocrState.status === 'loading' && (
+                  <div className="flex items-center gap-2 rounded-sm border border-border bg-bg px-3 py-2 text-xs text-text-tertiary">
+                    <Loader2 size={14} className="animate-spin" />
+                    {t('ocr_loading')}
+                  </div>
+                )}
+                {ocrState.status === 'error' && (
+                  <div className="rounded-sm border border-danger/30 bg-danger-soft/50 px-3 py-2 text-xs text-danger">
+                    {ocrState.error || t('ocr_error')}
+                  </div>
+                )}
+                {ocrState.text ? (
+                  <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-sm border border-border bg-bg px-3 py-2 text-xs leading-relaxed text-text-secondary">
+                    {ocrState.text}
+                  </div>
+                ) : null}
+              </Field>
+            ) : null}
+          </Section>
+
+          {/* ── AI 能力入口 ── */}
+          <div className="rounded-md border border-border bg-bg px-4 py-3">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              <Sparkles size={14} className="text-primary" />
+              {t('ai_title')}
             </div>
-          </motion.div>
+            <div className="flex flex-wrap gap-2">
+              <AIBadge icon={Boxes} label={t('ai_recognize')} active />
+              <AIBadge icon={Boxes} label={`${t('ai_segment')} · ${t('ai_plan_badge')}`} />
+              <AIBadge icon={Receipt} label={`${t('ai_receipt')} · ${t('ai_plan_badge')}`} />
+            </div>
+            <p className="mt-2 text-[11px] text-text-tertiary">{t('ai_coming')}</p>
+          </div>
 
-          {/* AI 识别建议弹窗 */}
+          {/* AI 识别建议 */}
           <AnimatePresence>
             {(aiState.status === 'done' || aiState.status === 'error') && (
               <AIRecognitionPanel
@@ -1127,54 +1117,41 @@ export default function ItemForm({ initial, categories, locations, lang, onSave,
               />
             )}
           </AnimatePresence>
+        </div>
 
-          {/* AI 应用成功反馈 */}
-          <AnimatePresence>
-            {aiApplied && (
-              <motion.div
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.2 }}
-                className="sticky top-0 z-20 flex justify-center pt-2"
-              >
-                <motion.div
-                  className="flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-md"
-                  initial={{ scale: 0.9 }}
-                  animate={{ scale: 1 }}
-                >
-                  <Check size={12} />
-                  {t('ai_recognize_applied', { field: aiApplied })}
-                </motion.div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+        {/* 底部操作 */}
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-bg/60 px-6 py-3.5">
+          <button type="button" onClick={onClose} className="btn btn-secondary">
+            {t('btn_cancel')}
+          </button>
+          <button type="submit" className="btn btn-primary">
+            {t('btn_save')}
+          </button>
+        </div>
+      </motion.form>
 
-          {/* 底部操作 */}
+      {/* AI 应用成功反馈 */}
+      <AnimatePresence>
+        {aiApplied && (
           <motion.div
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3, delay: 0.2 }}
-            className="sticky bottom-0 flex justify-end gap-2 border-t border-border bg-surface/95 px-5 py-3 backdrop-blur"
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.2 }}
+            className="pointer-events-none fixed inset-x-0 top-6 z-[70] flex justify-center"
           >
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.97 }}
-              onClick={onClose}
-              className="rounded-lg border border-border bg-surface px-3.5 py-1.5 text-sm font-medium text-text-secondary transition-smooth hover:bg-surface-hover"
+            <motion.div
+              className="flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-xs font-medium text-on-primary shadow-float"
+              initial={{ scale: 0.9 }}
+              animate={{ scale: 1 }}
             >
-              {t('btn_cancel')}
-            </motion.button>
-            <motion.button
-              type="submit"
-              whileTap={{ scale: 0.97 }}
-              className="rounded-lg bg-primary px-4 py-1.5 text-sm font-medium text-white shadow-sm transition-smooth hover:bg-primary-hover hover:shadow-card"
-            >
-              {t('btn_save')}
-            </motion.button>
+              <Check size={12} />
+              {t('ai_recognize_applied', { field: aiApplied })}
+            </motion.div>
           </motion.div>
-        </motion.form>
-      </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
   )
 }
 
@@ -1240,12 +1217,19 @@ function LocationTreeNode({ node, depth, selectedId, onSelect }) {
   )
 }
 
-function Field({ label, required, error, className = '', children, dataField }) {
-  const hasError = !!error
+function Section({ title, children }) {
   return (
-    <label className={`block ${className} ${hasError ? 'z-10' : ''}`}>
-      {hasError && <style>{shakeKeyframes}</style>}
-      <span className="mb-1.5 block text-xs font-medium text-text-tertiary">
+    <section className="border-t border-border pt-5 first:border-none first:pt-0">
+      <h3 className="section-title mb-3">{title}</h3>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3.5">{children}</div>
+    </section>
+  )
+}
+
+function Field({ label, required, error, className = '', children }) {
+  return (
+    <label className={`block ${className}`}>
+      <span className="field-label">
         {label}
         {required && <span className="text-danger"> *</span>}
       </span>
@@ -1254,7 +1238,7 @@ function Field({ label, required, error, className = '', children, dataField }) 
         <motion.span
           initial={{ opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0 }}
-          className="mt-1 block flex items-center gap-1 text-xs text-danger"
+          className="field-error"
         >
           <AlertTriangle size={11} />
           {error}
@@ -1267,23 +1251,16 @@ function Field({ label, required, error, className = '', children, dataField }) 
 function MiniField({ label, error, children }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-[11px] font-medium text-text-tertiary">{label}</span>
+      <span className="field-label">{label}</span>
       {children}
-      {error && <span className="mt-0.5 block text-[10px] text-danger">{error}</span>}
+      {error && <span className="field-error">{error}</span>}
     </label>
   )
 }
 
 function AIBadge({ icon: Icon, label, active }) {
   return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-medium',
-        active
-          ? 'border-primary/30 bg-primary-soft text-primary'
-          : 'border-primary/20 bg-white/60 text-primary/80 dark:bg-black/20'
-      )}
-    >
+    <span className={cn('chip', active && 'badge-primary')}>
       <Icon size={11} />
       {label}
     </span>

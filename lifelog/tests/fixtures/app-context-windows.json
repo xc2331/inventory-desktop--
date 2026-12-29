@@ -1,0 +1,62 @@
+{
+  "source": "任务07-A 真实窗口采集（get-windows openWindows，2026-12-17 本机）",
+  "host": "DESKTOP-BU41T1Q",
+  "capturedAt": "2026-12-16T16:27:54.463Z / 2026-12-16T16:29:18.903Z",
+  "note": "窗口标题按采集原样保存（Edge 标题中的零宽字符保留）；pid 是采集时值，仅作证据，不参与识别。",
+  "windows": [
+    {
+      "owner": "Microsoft Edge",
+      "pid": 31696,
+      "exe": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "title": "*anima-@ICHIZEN RYUU2-pref2p - ComfyUI 和另外 4 个页面 - 个人 - Microsoft​ Edge"
+    },
+    {
+      "owner": "TRAE SOLO CN",
+      "pid": 19204,
+      "exe": "C:\\Users\\4070\\AppData\\Local\\Programs\\TRAE SOLO CN\\TRAE SOLO CN.exe",
+      "title": "TraeWork CN"
+    },
+    {
+      "owner": "WorkBuddy",
+      "pid": 28332,
+      "exe": "C:\\Program Files\\WorkBuddy\\versions\\5.13.1\\WorkBuddy-app.exe",
+      "title": "WorkBuddy"
+    },
+    {
+      "owner": "Cherry Studio",
+      "pid": 25888,
+      "exe": "C:\\Program Files\\Cherry Studio\\Cherry Studio.exe",
+      "title": "Cherry Studio"
+    },
+    {
+      "owner": "Windows 资源管理器",
+      "pid": 10724,
+      "exe": "C:\\Windows\\explorer.exe",
+      "title": "下载 - 文件资源管理器"
+    },
+    {
+      "owner": "Visual Studio Code",
+      "pid": 31784,
+      "exe": "C:\\Users\\4070\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+      "title": "package.json - Visual Studio Code"
+    },
+    {
+      "owner": "Microsoft Word",
+      "pid": 35968,
+      "exe": "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+      "title": "Word"
+    },
+    {
+      "owner": "Microsoft Excel",
+      "pid": 19796,
+      "exe": "C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE",
+      "title": "Excel"
+    },
+    {
+      "owner": "Microsoft PowerPoint",
+      "pid": 4004,
+      "exe": "C:\\Program Files\\Microsoft Office\\root\\Office16\\POWERPNT.EXE",
+      "title": "PowerPoint"
+    }
+  ]
+}

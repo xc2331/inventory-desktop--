@@ -1,8 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="287" ry="287" fill="#10b981"/>
-  <rect x="184" y="184" width="656" height="656" rx="123" ry="123" fill="#ffffff"/>
-  <rect x="263" y="328" width="197" height="197" rx="43" ry="43" fill="#10b981"/>
-  <polyline points="306,399 346,453 417,366" fill="none" stroke="#ffffff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="512" y="383" width="313" height="26" rx="13" ry="13" fill="#cbd5e1"/>
-  <rect x="512" y="486" width="313" height="26" rx="13" ry="13" fill="#cbd5e1"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <defs><linearGradient id="jade" x2=".45" y2="1"><stop stop-color="#086456"/><stop offset="1" stop-color="#0d3536"/></linearGradient></defs>
+  <rect x="1" y="1" width="98" height="98" rx="25" fill="url(#jade)"/>
+  <path fill="#82f6c4" d="M17 31 46 15Q50 13 54 15L82 31 50 48Z"/>
+  <path fill="#fff" d="M16 37 47 54V86L21 72Q16 69 16 65Z"/>
+  <path fill="#36dba3" d="M53 54 84 37V64L53 84Z"/>
+  <path fill="#086252" d="M31 23.2 38 19.4 70 37.4 63 41Z"/>
+<circle cx="71" cy="69" r="21" fill="#ffcb62" stroke="#10433c" stroke-width="5"/>
+  <path d="M71 58V69L79 73" fill="none" stroke="#164237" stroke-linecap="round" stroke-linejoin="round" stroke-width="5.5"/>
 </svg>

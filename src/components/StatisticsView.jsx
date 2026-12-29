@@ -1,3 +1,5 @@
+import { expiryDays } from '../../electron/expiry.mjs'
+import useCalendarDay from '../hooks/useCalendarDay'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -10,7 +12,7 @@ import {
   LayoutGrid, AlertTriangle, CalendarClock, Package, Boxes,
   BarChart2, PieChart as PieIcon, MapPin, TrendingUp,
   Activity, FolderOpen, Clock, CircleDollarSign, Hash,
-  ChevronRight, Layers, ShoppingCart, Sparkles
+  Layers, ShoppingCart, Sparkles
 } from 'lucide-react'
 import { useI18n } from '../lib/i18n'
 import { fetchStatistics } from '../lib/api'
@@ -31,7 +33,7 @@ const TABS = [
   { key: 'time', icon: TrendingUp, labelKey: 'stats_byTime', color: '#14b8a6' }
 ]
 
-export default function StatisticsView({ onBack, animations = true, warmItems, warmStats }) {
+export default function StatisticsView({ onBack, animations = true }) {
   const { t, lang } = useI18n()
   const localeKey = lang === 'en' || lang === 'en_US' ? 'en_US' : 'zh_CN'
   const [data, setData] = useState(null)
@@ -41,7 +43,7 @@ export default function StatisticsView({ onBack, animations = true, warmItems, w
   const [subView, setSubView] = useState({ category: 'pie', location: 'bar', expiry: 'donut', stock: 'gauge', time: 'line' })
 
   const lastUpdatedAt = useMemo(() => {
-    const items = (warmStats?.__rawItems || [])
+    const items = (data?.__rawItems || [])
     if (!items.length) return ''
     let max = 0
     for (let i = 0; i < items.length; i++) {
@@ -49,23 +51,22 @@ export default function StatisticsView({ onBack, animations = true, warmItems, w
       if (ts && ts > max) max = ts
     }
     return max ? formatDate(max, localeKey) : ''
-  }, [warmStats, localeKey])
+  }, [data, localeKey])
 
+  const day = useCalendarDay()
   useEffect(() => {
-    if (warmStats) {
-      setData(warmStats)
-      setLoading(false)
-      return
+    let live = true, revision = 0
+    function refresh() {
+      const id = ++revision
+      fetchStatistics().then(d => {
+        if (live && revision === id) { setData(d); setError('') }
+      }).catch(e => { if (live && revision === id) setError(e.message) })
+        .finally(() => { if (live && revision === id) setLoading(false) })
     }
-    const tm = setTimeout(() => {
-      setLoading(true)
-      fetchStatistics()
-        .then((d) => { setData(d); setError('') })
-        .catch((e) => setError(e.message))
-        .finally(() => setLoading(false))
-    }, 80)
-    return () => clearTimeout(tm)
-  }, [])
+    refresh()
+    window.addEventListener('focus',refresh)
+    return () => { live = false; window.removeEventListener('focus',refresh) }
+  },[day])
 
   const total = data?.total || 0
   const totalQuantity = data?.totalQuantity || 0
@@ -79,7 +80,7 @@ export default function StatisticsView({ onBack, animations = true, warmItems, w
 
   if (error) {
     return (
-      <div className="flex h-screen w-screen flex-col bg-bg">
+      <div className="flex h-full w-full flex-col bg-bg">
         <PageHeader title={t('stats_title')} onBack={onBack} />
         <div className="flex flex-1 items-center justify-center text-danger">{error}</div>
       </div>
@@ -87,7 +88,7 @@ export default function StatisticsView({ onBack, animations = true, warmItems, w
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-bg">
+    <div className="flex h-full w-full flex-col bg-bg">
       <PageHeader title={t('stats_title')} onBack={onBack} />
 
       {lastUpdatedAt && (
@@ -139,22 +140,14 @@ export default function StatisticsView({ onBack, animations = true, warmItems, w
           </div>
 
           {/* 内容区 */}
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.3, ease: EASE }}
-            >
+          <div key={activeTab}>
               {activeTab === 'overview' && <OverviewTab data={data} t={t} lang={lang} animations={animations} />}
               {activeTab === 'category' && <CategoryTab data={data} t={t} lang={lang} subView={subView.category} setSubView={(v) => setSubView((s) => ({ ...s, category: v }))} animations={animations} />}
               {activeTab === 'location' && <LocationTab data={data} t={t} lang={lang} subView={subView.location} setSubView={(v) => setSubView((s) => ({ ...s, location: v }))} animations={animations} />}
               {activeTab === 'expiry' && <ExpiryTab data={data} t={t} lang={lang} subView={subView.expiry} setSubView={(v) => setSubView((s) => ({ ...s, expiry: v }))} animations={animations} />}
               {activeTab === 'stock' && <StockTab data={data} t={t} lang={lang} subView={subView.stock} setSubView={(v) => setSubView((s) => ({ ...s, stock: v }))} animations={animations} />}
               {activeTab === 'time' && <TimeTab data={data} t={t} lang={lang} subView={subView.time} setSubView={(v) => setSubView((s) => ({ ...s, time: v }))} animations={animations} />}
-            </motion.div>
-          </AnimatePresence>
+          </div>
 
           <div className="h-6" />
         </div>
@@ -371,12 +364,11 @@ function ExpiryTab({ data, t, lang, subView, setSubView, animations }) {
   ]
 
   const now = Date.now()
-  const oneDay = 86400000
   const timeline = useMemo(() => {
     const buckets = { '<0': 0, '0-7': 0, '8-30': 0, '31-90': 0, '>90': 0 }
     items.forEach((it) => {
-      if (!it.expiry_date) { buckets['>90']++; return }
-      const days = Math.ceil((it.expiry_date - now) / oneDay)
+      if (!it.expiry_date) return
+      const days = expiryDays(it.expiry_date,now)
       if (days < 0) buckets['<0']++
       else if (days <= 7) buckets['0-7']++
       else if (days <= 30) buckets['8-30']++
@@ -602,12 +594,9 @@ function TimeTab({ data, t, lang, subView, setSubView }) {
 
 /* ================= 通用组件 ================= */
 
-function KpiCard({ icon, label, value, color, delay }) {
+export function KpiCard({ icon, label, value, text, hint, color }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, ease: EASE, delay }}
+    <div
       className="relative overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-card"
     >
       <div className={cn('absolute right-0 top-0 h-full w-1.5 bg-gradient-to-b', color)} />
@@ -615,29 +604,30 @@ function KpiCard({ icon, label, value, color, delay }) {
         <div className={cn('flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-sm', color)}>
           {icon}
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-medium text-text-tertiary">{label}</p>
-          <p className="text-2xl font-bold tracking-tight text-text-primary"><AnimatedNumber value={value} /></p>
+          <p className="truncate text-2xl font-bold tracking-tight text-text-primary">
+            {text != null ? text : <AnimatedNumber value={value} />}
+          </p>
+          {hint && <p className="mt-0.5 truncate text-[11px] text-text-tertiary">{hint}</p>}
         </div>
       </div>
-    </motion.div>
+    </div>
   )
 }
 
-function ChartCard({ title, children, icon, delay, className }) {
+export function ChartCard({ title, children, icon, className, action }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 18 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.42, ease: EASE, delay: delay ?? 0 }}
+    <div
       className={cn('rounded-2xl border border-border bg-surface p-4 shadow-card', className)}
     >
       <div className="mb-3 flex items-center gap-2">
         <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary-soft text-primary">{icon}</span>
         <h3 className="text-sm font-semibold text-text-primary">{title}</h3>
+        {action && <div className="ml-auto flex items-center gap-2">{action}</div>}
       </div>
-      <div className="chart-fade-in">{children}</div>
-    </motion.div>
+      <div>{children}</div>
+    </div>
   )
 }
 
@@ -722,7 +712,7 @@ function AreaChart({ data, t, large = false }) {
   )
 }
 
-function CustomTooltip({ active, payload, label, showPercent, total }) {
+export function CustomTooltip({ active, payload, label, showPercent, total }) {
   if (!active || !payload || !payload.length) return null
   return (
     <div className="rounded-xl border border-border bg-surface p-2.5 text-xs shadow-float">
@@ -741,17 +731,10 @@ function CustomTooltip({ active, payload, label, showPercent, total }) {
 /* ================= Skeleton placeholder ================= */
 
 function StatisticsSkeleton({ onBack }) {
+  const { t } = useI18n()
   return (
-    <div className="flex h-screen w-screen flex-col bg-bg">
-      <div className="flex items-center justify-between border-b border-border px-5 py-3">
-        <button
-          onClick={onBack}
-          className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm font-medium text-text-secondary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-        >
-          <ChevronRight size={16} className="rotate-180" />
-        </button>
-        <span className="h-5 w-28 animate-pulse rounded-lg bg-surface" />
-      </div>
+    <div className="flex h-full w-full flex-col bg-bg">
+      <PageHeader title={t('stats_title')} onBack={onBack} />
       <main className="flex-1 overflow-y-auto p-5">
         <div className="mx-auto max-w-7xl space-y-5">
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -823,19 +806,21 @@ function Empty({ text }) {
 }
 
 function AnimatedNumber({ value }) {
-  const [display, setDisplay] = useState(0)
+  const [display, setDisplay] = useState(value)
   const ref = useRef(null)
   const startRef = useRef(null)
 
   useEffect(() => {
-    const duration = 900
+    const previous = display
+    if (previous === value) return
+    const duration = 300
     const start = performance.now()
     startRef.current = start
     let raf
     const tick = (now) => {
       const p = Math.min((now - start) / duration, 1)
       const eased = 1 - Math.pow(1 - p, 3)
-      setDisplay(Math.round(value * eased))
+      setDisplay(Math.round(previous + (value - previous) * eased))
       if (p < 1) raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)

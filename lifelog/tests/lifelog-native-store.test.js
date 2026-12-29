@@ -1,0 +1,36 @@
+'use strict'
+const assert=require('assert')
+const fs=require('fs')
+const os=require('os')
+const path=require('path')
+const {execFileSync}=require('child_process')
+const Database=require('better-sqlite3')
+const {LifeLogAggregator}=require('../../electron/lifelog-aggregator')
+
+const exe=process.argv[2]
+if(!exe) throw Error('compiled collector store test executable required')
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lifelog-native-store-'))
+let db
+try {
+  const file=path.join(dir,'fixture.db')
+  const out=execFileSync(path.resolve(exe),[file],{encoding:'utf8',windowsHide:true})
+  assert(out.includes('PASS native SQLite store'))
+  db=new Database(file,{readonly:true})
+  const sessions=db.prepare('SELECT * FROM lifelog_sessions').all()
+  assert.equal(sessions.length,1);assert.equal(sessions[0].exit_type,'clean-exit')
+  assert.equal(sessions[0].ended_at,1700000006000)
+  const windows=db.prepare('SELECT * FROM lifelog_window_events ORDER BY started_at').all()
+  assert.equal(windows.length,2);assert.equal(windows[0].duration_ms,4000)
+  assert.equal(db.prepare("SELECT count(*) n FROM lifelog_window_events WHERE client_id='must-rollback'").get().n,0)
+  assert.equal(windows[1].duration_ms,500);assert.equal(windows[1].end_reason,'shutdown')
+  assert.equal(db.prepare('SELECT count(*) n FROM lifelog_state_events').get().n,3)
+  const files=db.prepare('SELECT * FROM lifelog_file_activities').all()
+  assert.equal(files.length,1);assert.equal(files[0].action,'change');assert.equal(files[0].user_likely,null)
+  assert.equal(files[0].confidence,'unknown');assert.equal(files[0].event_count,2)
+  assert.equal(db.prepare("SELECT value FROM lifelog_state_meta WHERE key='last_exit'").get().value,'clean')
+  const report=new LifeLogAggregator({getDb:()=>db,logger:{warn(){},error(){}}}).daily(1700000000000)
+  assert.equal(report.totals.activeMs,4000)
+  assert.equal(report.totals.idleMs,2000)
+  assert.equal(report.checks.identityOk,true)
+  console.log('PASS native SQLite records remain readable by existing daily aggregation')
+} finally { db?.close();fs.rmSync(dir,{recursive:true,force:true}) }

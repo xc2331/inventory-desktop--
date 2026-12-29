@@ -1,8 +1,8 @@
+import { expiryDays } from '../../electron/expiry.mjs'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { withError, safe } from '../lib/errorHandler'
 import {
   fetchAllItems,
-  fetchItemsMeta,
   fetchQtyByIds,
   searchItems,
   fetchByCategory,
@@ -10,7 +10,6 @@ import {
   fetchCategoryCounts,
   fetchCategories,
   fetchLocations,
-  fetchStatistics,
   fetchItemsPaged,
   fetchItemsTotal,
   createItem,
@@ -200,8 +199,6 @@ export function useSettings(getSettings, setSettingsFn, applyThemeClass) {
   const [animations, setAnimations] = useState(true)
   const [closeAction, setCloseAction] = useState('')
   const [lang, setLang] = useState('zh-CN')
-  const [warmItems, setWarmItems] = useState([])
-  const [warmStats, setWarmStats] = useState(null)
 
   useEffect(() => {
     if (!getSettings) return
@@ -262,24 +259,11 @@ export function useSettings(getSettings, setSettingsFn, applyThemeClass) {
     setCloseAction(action)
   }, [setSettingsFn])
 
-  useEffect(() => {
-    // 统计页预热只用轻量元数据（不含 photo 大字段），降低启动 IPC 序列化开销
-    Promise.allSettled([
-      fetchItemsMeta().then((all) => {
-        setWarmItems(all)
-        return { items: all }
-      }),
-      fetchStatistics().then((s) => { setWarmStats(s); return { stats: s } })
-    ]).catch(() => {})
-  }, [])
-
   return {
     theme, setTheme,
     animations, setAnimations,
     closeAction, setCloseAction,
     lang, setLang,
-    warmItems, setWarmItems,
-    warmStats, setWarmStats,
     handleChangeLang,
     handleChangeTheme,
     handleChangeAnimations,
@@ -361,10 +345,9 @@ export function useItems(deps) {
       if (showExpired) {
         all = await fetchAllItems()
         const now = Date.now()
-        const sevenDays = 7 * 86400000
         rows = all.filter((it) => {
           if (!it.expiry_date) return false
-          return it.expiry_date <= now + sevenDays
+          return expiryDays(it.expiry_date, now) < 0
         })
         setAllItems(all)
         total = rows.length
@@ -445,7 +428,7 @@ export function useItems(deps) {
   }, [refreshCategories, refreshLocations])
 
   // 当过滤条件（分类/关键词/过期）变化时重新加载数据，确保主页面分类切换后右侧列表同步更新
-  const paginationKey = JSON.stringify(paginationOpts)
+  const paginationKey = JSON.stringify([paginationOpts, showExpired && deps.calendarDay])
   useEffect(() => {
     // 直接传 forceOpts，避免 depsRef.current 更新时机竞争
     fetchItems(false, paginationOpts)
@@ -741,11 +724,9 @@ export function useItems(deps) {
     try {
       const res = await openFile({ filters: [{ name: 'JSON', extensions: ['json'] }] })
       if (res.canceled) return
-      // 导入模式二选一：合并（按 id 更新/新增，保留现有数据，默认推荐）/ 覆盖（清空重灌）
-      const merge = !window.confirm(
-        (t ? t('import_confirmOverwrite') : '是否覆盖导入？\n\n「确定」= 覆盖：清空现有物品后导入\n「取消」= 合并：保留现有数据，按编号合并')
-      )
-      const result = await importJSON(res.content, merge ? 'merge' : 'replace')
+      const result = await importJSON(res.content, 'ask')
+      if (result?.canceled) return
+      const merge = result?.mode === 'merge'
       const n = result?.imported ?? 0
       if (showToast) {
         if (merge) {

@@ -27,11 +27,11 @@ export default class ErrorBoundary extends Component {
   }
 
   render() {
-    const { t } = this
+    const t = this.t.bind(this)
     if (this.state.hasError) {
       const stack = this.state.errorInfo?.componentStack || ''
       return (
-        <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
           <div className="rounded-2xl bg-surface p-6 shadow-card ring-1 ring-border max-w-2xl w-full">
             <h2 className="mb-2 text-base font-semibold text-text-primary">{t('error_pageCrashed')}</h2>
             <p className="mb-4 text-xs leading-relaxed text-text-secondary">

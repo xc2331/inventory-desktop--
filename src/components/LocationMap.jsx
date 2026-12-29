@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, Component } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, MapPin, Boxes, ChevronRight, X, Search, Info, LayoutGrid, XCircle } from 'lucide-react'
+import { MapPin, Boxes, ChevronRight, X, Search, Info, LayoutGrid, XCircle } from 'lucide-react'
 import { useI18n } from '../lib/i18n'
 import { EASE } from '../lib/motion'
 import { cn } from '../lib/cn'
@@ -47,7 +47,7 @@ class LocationMapErrorBoundary extends Component {
   render() {
     if (this.state.error) {
       return (
-        <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
           <XCircle size={36} className="text-red-500" />
           <h2 className="text-lg font-bold text-text-primary">LocationMap 渲染崩溃</h2>
           <div className="max-w-lg rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-left text-xs font-mono text-red-700 dark:bg-red-950 dark:text-red-300">
@@ -117,21 +117,12 @@ function LocationMapInner({ items, locations, onBack, onSelectLocation, onEditFl
   const total = safeItems.length
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg">
-      <header className="drag-region flex h-14 shrink-0 items-center justify-between border-b border-border bg-surface px-5">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onBack}
-            className="no-drag flex h-8 w-8 items-center justify-center rounded-lg text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <div>
-            <h1 className="text-sm font-semibold text-text-primary">{t('nav_locationMap')}</h1>
-            <p className="text-[11px] text-text-tertiary">{t('stats_byLocation')} · {total} {t('stat_items')} · {t('locationMap_totalRooms', { n: rooms.length })}</p>
-          </div>
-        </div>
-      </header>
+    <div className="flex h-full w-full flex-col overflow-hidden bg-bg">
+      <PageHeader
+        title={t('nav_locationMap')}
+        onBack={onBack}
+        subtitle={`${t('stats_byLocation')} · ${total} ${t('stat_items')} · ${t('locationMap_totalRooms', { n: rooms.length })}`}
+      />
 
       <div className="flex flex-1 overflow-hidden">
         {/* 平面图：房间卡片网格 */}
@@ -148,7 +139,7 @@ function LocationMapInner({ items, locations, onBack, onSelectLocation, onEditFl
           <div className="flex-1 overflow-y-auto p-5">
             {rooms.length === 0 ? (
               <EmptyState
-                icon={<MapPin size={28} />}
+                icon={MapPin}
                 title={t('loc_empty')}
                 subtitle={t('locationMap_emptyHint')}
               />

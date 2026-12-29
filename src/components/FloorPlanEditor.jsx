@@ -1,7 +1,7 @@
+import PageHeader from './PageHeader'
 ﻿import { useState, useEffect, useRef, useCallback, useMemo, Component } from 'react'
 import { motion } from 'framer-motion'
 import {
-  ArrowLeft,
   Plus,
   MousePointer2,
   Square,
@@ -200,7 +200,7 @@ class FloorPlanErrorBoundary extends Component {
   render() {
     if (this.state.error) {
       return (
-        <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-bg p-6 text-center">
           <XCircle size={36} className="text-red-500" />
           <h2 className="text-lg font-bold text-text-primary">FloorPlanEditor 渲染崩溃</h2>
           <div className="max-w-lg rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-left text-xs font-mono text-red-700 dark:bg-red-950 dark:text-red-300">
@@ -218,7 +218,7 @@ class FloorPlanErrorBoundary extends Component {
   }
 }
 
-function FloorPlanEditorInner({ locationId, locationName, locations, items, onBack, onSelectSubLocation }) {
+function FloorPlanEditorInner({ locationId, locationName, locations, items, onBack, onSelectSubLocation, onDirtyChange }) {
   const { t } = useI18n()
   const canvasRef = useRef(null)
   const [plan, setPlan] = useState(null)
@@ -303,6 +303,8 @@ function FloorPlanEditorInner({ locationId, locationName, locations, items, onBa
     if (!plan || !original) return false
     return JSON.stringify(plan) !== JSON.stringify(original)
   }, [plan, original])
+
+  useEffect(() => { onDirtyChange?.(hasChanges) }, [hasChanges, onDirtyChange])
 
   const handleSave = async () => {
     if (!plan) return
@@ -790,7 +792,8 @@ function FloorPlanEditorInner({ locationId, locationName, locations, items, onBa
 
   if (loading) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-bg">
+      <div className="flex h-full w-full items-center justify-center bg-bg">
+        <PageHeader title={locationName} onBack={onBack} />
         <div className="text-sm text-text-tertiary">{t('floorPlan_loading')}…</div>
       </div>
     )
@@ -798,7 +801,8 @@ function FloorPlanEditorInner({ locationId, locationName, locations, items, onBa
 
   if (!plan) {
     return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-bg p-6 text-center">
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-bg p-6 text-center">
+        <PageHeader title={locationName} onBack={onBack} />
         <p className="text-sm text-text-secondary">{t('floorPlan_loadFail')}</p>
         <button
           type="button"
@@ -822,37 +826,27 @@ function FloorPlanEditorInner({ locationId, locationName, locations, items, onBa
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-bg">
       {/* 顶部工具栏 */}
-      <header className="drag-region flex h-14 shrink-0 items-center justify-between border-b border-border bg-surface px-4">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => {
-              if (hasChanges) {
-                setConfirm({
-                  open: true,
-                  title: t('floorPlan_unsavedTitle'),
-                  message: t('floorPlan_unsavedMsg'),
-                  onConfirm: () => {
-                    setConfirm((c) => ({ ...c, open: false }))
-                    onBack()
-                  }
-                })
-              } else {
+      <PageHeader
+        title={locationName}
+        subtitle={t('floorPlan_subtitle')}
+        onBack={() => {
+          if (hasChanges) {
+            setConfirm({
+              open: true,
+              title: t('floorPlan_unsavedTitle'),
+              message: t('floorPlan_unsavedMsg'),
+              onConfirm: () => {
+                setConfirm((c) => ({ ...c, open: false }))
                 onBack()
               }
-            }}
-            className="no-drag flex h-8 w-8 items-center justify-center rounded-lg text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <div>
-            <h1 className="text-sm font-semibold text-text-primary">{locationName}</h1>
-            <p className="text-[11px] text-text-tertiary">{t('floorPlan_subtitle')}</p>
-          </div>
-        </div>
-
-        <div className="no-drag flex items-center gap-2">
+            })
+          } else {
+            onBack()
+          }
+        }}
+        action={<>
           <ToolbarButton
             active={!drawMode}
             onClick={() => setDrawMode(false)}
@@ -888,8 +882,8 @@ function FloorPlanEditorInner({ locationId, locationName, locations, items, onBa
             <Save size={14} />
             {saving ? t('floorPlan_saving') : t('floorPlan_save')}
           </button>
-        </div>
-      </header>
+        </>}
+      />
 
       {/* 主体 */}
       <div className="flex flex-1 overflow-hidden">
@@ -1416,7 +1410,7 @@ function ToolbarButton({ onClick, icon: Icon, label, active, disabled, danger })
       )}
     >
       <Icon size={14} />
-      <span className="hidden lg:inline">{label}</span>
+      <span className="hidden 2xl:inline">{label}</span>
     </button>
   )
 }

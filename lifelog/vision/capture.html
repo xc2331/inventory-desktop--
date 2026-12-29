@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+// This hidden, isolated renderer captures only the explicitly selected window.
+window.captureLifeLogFrame = async (sourceId) => {
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxWidth: 1280, maxHeight: 720 } }
+    })
+    const video = document.createElement('video')
+    video.muted = true
+    video.srcObject = stream
+    await video.play()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    if (!video.videoWidth || !video.videoHeight) throw new Error('empty capture')
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight
+    canvas.getContext('2d').drawImage(video, 0, 0)
+    return canvas.toDataURL('image/jpeg', 0.75)
+  } finally { if (stream) for (const track of stream.getTracks()) track.stop() }
+}
+</script>

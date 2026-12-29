@@ -20,16 +20,11 @@ export default function HelpView({ onBack }) {
   const tips = [t('help_tip_1'), t('help_tip_2'), t('help_tip_3'), t('help_tip_4')]
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-bg">
+    <div className="flex h-full w-full flex-col bg-bg">
       <PageHeader title={t('nav_help')} onBack={onBack} />
 
       <main className="mx-auto w-full max-w-2xl flex-1 overflow-y-auto p-5">
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: EASE, delay: 0.05 }}
-          className="space-y-4"
-        >
+        <div className="space-y-4">
           {/* 新手指南 */}
           <section className="rounded-2xl border border-border bg-surface p-4 shadow-card">
             <div className="mb-3 flex items-center gap-2.5">
@@ -85,7 +80,7 @@ export default function HelpView({ onBack }) {
               ))}
             </div>
           </section>
-        </motion.div>
+        </div>
 
         <div className="py-6 text-center text-xs text-text-tertiary/70">
           {t('help_footer')}

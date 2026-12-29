@@ -161,6 +161,57 @@ export async function fetchStatistics() {
   return api.sync.stats()
 }
 
+// ===== LifeLog（任务11-A）：只读统计 + 采集控制 + AI 总结 =====
+// 统计来自主进程 09-B 聚合器；总结草稿/确认走任务10-B 的 IPC。
+export async function fetchLifeLogStats({ kind, anchor } = {}) {
+  return api.lifelog.stats({ kind, anchor })
+}
+
+export async function fetchLifeLogCollectorStatus() {
+  return api.lifelog.collectorStatus()
+}
+
+export async function pauseLifeLogCollector() {
+  return api.lifelog.pause()
+}
+
+export async function resumeLifeLogCollector() {
+  return api.lifelog.resume()
+}
+
+export async function setLifeLogWatchRoots(roots, disabledRoots = []) {
+  return api.lifelog.setWatchRoots(roots, disabledRoots)
+}
+
+export async function setLifeLogBrowserEnabled(enabled) {
+  return api.lifelog.setBrowserEnabled(enabled)
+}
+
+export async function getLifeLogVision() { return api.lifelog.visionGet() }
+export async function getLifeLogAutostart() { return api.lifelog.autoStartGet() }
+export async function setLifeLogAutostart(enabled) { return api.lifelog.autoStartSet(enabled) }
+export async function listManualActivities(from,to) { return api.lifelog.manualList(from,to) }
+export async function saveManualActivity(entry) { return api.lifelog.manualSave(entry) }
+export async function deleteManualActivity(id) { return api.lifelog.manualDelete(id) }
+export async function getLifeLogAutoReport() { return api.lifelog.autoReportGet() }
+export async function saveLifeLogAutoReport(value) { return api.lifelog.autoReportSave(value) }
+export async function skipLifeLogAutoReport() { return api.lifelog.autoReportSkip() }
+export async function saveLifeLogVision(payload) { return api.lifelog.visionSave(payload) }
+export async function testLifeLogVisionProvider(providerId) { return api.lifelog.visionTest(providerId) }
+
+export const lifelogSummary = {
+  generate: (payload) => api.lifelogSummary.generate(payload),
+  regenerate: (payload) => api.lifelogSummary.regenerate(payload),
+  edit: (payload) => api.lifelogSummary.edit(payload),
+  fork: (payload) => api.lifelogSummary.fork(payload),
+  confirm: (payload) => api.lifelogSummary.confirm(payload),
+  history: (payload) => api.lifelogSummary.history(payload),
+  get: (payload) => api.lifelogSummary.get(payload),
+  remove: (payload) => api.lifelogSummary.delete(payload),
+  drafts: () => api.lifelogSummary.drafts(),
+  getDraft: (payload) => api.lifelogSummary.getDraft(payload)
+}
+
 // 创建/更新物品：走主进程语义化 IPC（items:create / items:update），
 // 与外部 Agent API 共用同一 service 实现（electron/services/items.js），
 // 不再由渲染进程拼 SQL + 全表 rebuild（消除双写入路径漂移）
@@ -421,8 +472,8 @@ export async function exportJSON() {
   return api.sync.exportData()
 }
 
-// mode: 'replace'（默认，清空重灌）| 'merge'（按 id 合并，保留现有数据）
-export async function importJSON(jsonString, mode = 'replace') {
+// Prompt in the main process after validation.
+export async function importJSON(jsonString, mode = 'ask') {
   return api.sync.importData(jsonString, mode)
 }
 

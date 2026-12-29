@@ -1,6 +1,6 @@
 {
   "name": "family-inventory",
-  "version": "2.0.6",
+  "version": "3.0.0",
   "description": "家庭物资管家桌面版 - Family Inventory Desktop (Electron)",
   "main": "electron/main.js",
   "author": "xc2331",
@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env DEV=true electron .\"",
     "build": "vite build",
-    "build:win": "vite build && electron-builder --win --publish never && node scripts/make-update-info.js",
+    "build:win": "vite build && electron-builder --win --publish never && node scripts/make-update-info.js && node scripts/fix-integrity.js",
     "build:mac": "vite build && electron-builder --mac --publish never",
     "build:linux": "vite build && electron-builder --linux --publish never",
     "release:win": "npm run build:win",
@@ -16,15 +16,18 @@
     "publish:gitee": "node scripts/publish-gitee.js",
     "publish:github": "node scripts/publish-github.js",
     "publish:all": "node scripts/publish-gitee.js && node scripts/publish-github.js",
-    "rebuild": "electron-rebuild -f -w better-sqlite3",
-    "postinstall": "electron-builder install-app-deps",
+    "rebuild": "electron-rebuild -f -o better-sqlite3",
+    "postinstall": "electron-rebuild -f -o better-sqlite3",
+    "build:native": "powershell -ExecutionPolicy Bypass -File native/win-event/build.ps1",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
+    "chokidar": "^3.6.0",
     "clsx": "^2.1.1",
     "framer-motion": "^12.43.0",
+    "get-windows": "^9.3.0",
     "lucide-react": "^1.27.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
@@ -52,24 +55,33 @@
   "build": {
     "appId": "com.xc2331.family-inventory",
     "productName": "Family Inventory",
+    "npmRebuild": false,
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "build/**/*"
+      "build/**/*",
+      "lifelog/**/*",
+      "!lifelog/tests/**",
+      "!lifelog/**/tests/**",
+      "native/win-event/bin/*.exe",
+      "native/browser-probe/bin/*.exe"
     ],
     "asarUnpack": [
       "**/node_modules/better-sqlite3/**",
+      "**/node_modules/get-windows/**",
+      "native/win-event/bin/*.exe",
+      "native/browser-probe/bin/*.exe",
       "build/icon.ico",
       "build/tray-icon-16.png"
     ],
     "directories": {
-      "output": "release-v206",
+      "output": "release-3.0.0",
       "buildResources": "build"
     },
     "icon": "build/icon.png",
     "win": {
       "target": "portable",
-      "icon": "build/icon.png"
+      "icon": "build/icon.ico"
     },
     "mac": {
       "target": "dmg",

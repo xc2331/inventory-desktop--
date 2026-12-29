@@ -1,7 +1,10 @@
+import { expiryDays } from '../../electron/expiry.mjs'
+import useCalendarDay from '../hooks/useCalendarDay'
+import PageHeader from './PageHeader'
 import { useState, useMemo, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { motion } from 'framer-motion'
 import {
-  XCircle, AlertOctagon, AlertTriangle, Clock, ArrowLeft,
+  XCircle, AlertOctagon, AlertTriangle, Clock,
   ShieldCheck, MapPin, Search
 } from 'lucide-react'
 import { useI18n } from '../lib/i18n'
@@ -9,12 +12,11 @@ import { fetchItemsMeta, fetchCategories, categoryDisplayName } from '../lib/api
 import { expiryStatus } from '../lib/utils'
 import { formatDate } from '../lib/format'
 import { cn } from '../lib/cn'
-import { EASE } from '../lib/motion'
 
 // 紧迫度等级
 function urgencyLevel(ts) {
   if (!ts) return null
-  const days = Math.ceil((ts - Date.now()) / 86400000)
+  const days = expiryDays(ts)
   if (days < 0) return 'critical'
   if (days <= 3) return 'urgent'
   if (days <= 7) return 'warning'
@@ -44,13 +46,13 @@ function UrgencyBadge({ level, t }) {
 function sortKey(item) {
   if (!item.expiry_date) return { t: 2, d: 1e18 }
   const now = Date.now()
-  const days = (item.expiry_date - now) / 86400000
+  const days = expiryDays(item.expiry_date, now)
   if (days < 0) return { t: 0, d: days }
   if (days <= 7) return { t: 1, d: days }
   return { t: 1.5, d: days }
 }
 
-export default function ExpiryAlerts({ dark, onNavigate }) {
+export default function ExpiryAlerts({ dark, onNavigate, embedded = false }) {
   const { t, lang } = useI18n()
   const [items, setItems] = useState([])
   const [categories, setCategories] = useState([])
@@ -76,7 +78,8 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
     return m
   }, [categories])
 
-  const filteredItems = useMemo(() => {
+  const today = useCalendarDay()
+  const matchingItems = useMemo(() => {
     let list = items.filter((it) => {
       if (keyword) {
         const kw = keyword.toLowerCase()
@@ -85,8 +88,6 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
         if (!searchable.includes(kw)) return false
       }
       if (!it.expiry_date) return false
-      if (!showExpired && Date.now() > it.expiry_date) return false
-      if (filterTier !== 'all' && urgencyLevel(it.expiry_date) !== filterTier) return false
       return true
     })
     if (sortMode === 'urgency') {
@@ -101,41 +102,29 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
       list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh-CN'))
     }
     return list
-  }, [items, keyword, filterTier, sortMode, showExpired, catMap, lang])
+  }, [items, keyword, sortMode, catMap, lang, today])
+  const filteredItems = useMemo(() => matchingItems.filter(it => {
+    const tier = urgencyLevel(it.expiry_date)
+    return (showExpired || tier !== 'critical') && (filterTier === 'all' || tier === filterTier)
+  }), [matchingItems, showExpired, filterTier])
 
   const filteredTierCounts = useMemo(() => {
     const m = { critical: 0, urgent: 0, warning: 0 }
-    filteredItems.forEach((it) => {
+    matchingItems.forEach((it) => {
       const lv = urgencyLevel(it.expiry_date)
       if (m[lv] !== undefined) m[lv]++
     })
     return m
-  }, [filteredItems])
+  }, [matchingItems])
 
   const loadFailed = loadError && items.length === 0
 
   return (
     <div className="flex h-full flex-col gap-3 p-4">
       {/* 标题 */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => onNavigate('items')}
-            type="button"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-text-tertiary transition-smooth hover:bg-surface-hover hover:text-text-primary"
-            title={t('nav_back_all')}
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <div className="flex flex-col gap-0.5">
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold text-text-primary">{t('nav_expired')}</h1>
-              <span className="rounded-full bg-surface-hover px-2 py-0.5 text-xs font-medium tabular-nums text-text-secondary">{filteredItems.length}</span>
-            </div>
-            <p className="text-[11px] text-text-tertiary">{t('nav_back_all')}</p>
-          </div>
-        </div>
-      </div>
+      <PageHeader title={t('nav_expired')} onBack={embedded ? undefined : () => onNavigate('items')}>
+        <span className="rounded-full bg-surface-hover px-2 py-0.5 text-xs font-medium tabular-nums text-text-secondary">{filteredItems.length}</span>
+      </PageHeader>
 
       {/* 预警摘要 */}
       <div className="grid grid-cols-3 gap-2">
@@ -152,7 +141,10 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
             <motion.button
               key={key}
               whileTap={{ scale: 0.98 }}
-              onClick={() => setFilterTier(filterTier === key ? 'all' : key)}
+              onClick={() => {
+                if (key === 'critical') setShowExpired(true)
+                setFilterTier(filterTier === key ? 'all' : key)
+              }}
               aria-pressed={isActive}
               className={cn(
                 'relative flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition-smooth',
@@ -201,7 +193,10 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
           <input
             type="checkbox"
             checked={showExpired}
-            onChange={(e) => setShowExpired(e.target.checked)}
+            onChange={(e) => {
+              if (!e.target.checked && filterTier === 'critical') setFilterTier('all')
+              setShowExpired(e.target.checked)
+            }}
             className="accent-primary"
           />
           <span>{t('expiry_showExpired')}</span>
@@ -262,18 +257,12 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
           </div>
         ) : (
           <div className="flex flex-col gap-2">
-            <AnimatePresence>
-              {filteredItems.map((item, idx) => {
+              {filteredItems.map((item) => {
                 const level = urgencyLevel(item.expiry_date)
                 const meta = TIER_META[level] || null
                 const daysInfo = expiryStatus(item.expiry_date)
                 return (
-                  <motion.div
-                    key={item.id}
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, x: -8 }}
-                    transition={{ duration: 0.25, delay: Math.min(idx * 0.015, 0.15), ease: EASE }}
+                  <div key={item.id}
                     className="group relative flex items-center gap-3 rounded-xl border border-border bg-surface px-3 py-2.5 transition-smooth hover:shadow-md"
                   >
                     {meta && <div className={cn('h-8 w-1 shrink-0 rounded-full', meta.bg)} />}
@@ -311,7 +300,7 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
                       {daysInfo && daysInfo.tone === 'soon' && (
                         <span className={cn('flex items-center gap-0.5 text-xs font-semibold', meta ? meta.color : 'text-warn')}>
                           <Clock size={10} />
-                          {t('expiry_daysLeft', { n: daysInfo.days })}
+                          {daysInfo.days === 0 ? t('expiry_today') : t('expiry_daysLeft', { n: daysInfo.days })}
                         </span>
                       )}
                       {daysInfo && daysInfo.tone === 'ok' && (
@@ -321,10 +310,9 @@ export default function ExpiryAlerts({ dark, onNavigate }) {
                         </span>
                       )}
                     </div>
-                  </motion.div>
+                  </div>
                 )
               })}
-            </AnimatePresence>
           </div>
         )}
       </div>

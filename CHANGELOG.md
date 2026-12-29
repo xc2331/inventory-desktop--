@@ -129,7 +129,7 @@
 - **启动日志**：每次启动会把每一步结果写入 `userData/startup-error.log`（如 `[startup] whenReady begin, version=1.7.7` → `createWindow ok` → `initDatabase ok` → `apiServer started`），下次出问题能直接看这个文件定位是卡在哪一步。
 - **真正的版本号**：v1.7.6 之前用户测的 `/api/status` 实际返回 `version: "1.7.2"`，是因为进程被老的 `Family Inventory.exe` 占着端口 / 用户没真正关掉旧实例。v1.7.7 exe 文件名直接叫 `Family Inventory 1.7.7.exe`，asar 内 `package.json version = "1.7.7"`，可执行文件也是 78.6MB 的全新包。
 
-> 如果再测一次 `/api/status` 还是没有 `health` 字段 / 版本号不对，麻烦把 `C:\Users\4070\AppData\Roaming\family-inventory\startup-error.log` 的内容发我，能立刻定位是哪一步失败。
+> 如果再测一次 `/api/status` 还是没有 `health` 字段 / 版本号不对，麻烦把 `%APPDATA%\family-inventory\startup-error.log` 的内容发我，能立刻定位是哪一步失败。
 
 ## v1.7.6（2026-08-25）
 

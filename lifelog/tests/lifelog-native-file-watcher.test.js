@@ -1,0 +1,25 @@
+'use strict'
+const assert=require('assert'),fs=require('fs'),os=require('os'),path=require('path')
+const {spawn}=require('child_process')
+const exe=process.argv[2];if(!exe)throw Error('compiled file watcher test executable required')
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+;(async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lifelog-native-watch-'))
+  const child=spawn(path.resolve(exe),[dir],{windowsHide:true,stdio:['pipe','pipe','pipe']})
+  let out='',err='';child.stdout.on('data',x=>{out+=x});child.stderr.on('data',x=>{err+=x})
+  try {
+    const until=Date.now()+5000;while(!/(?:^|\n)ready\r?\n/.test(out)&&Date.now()<until)await wait(20)
+    assert(/(?:^|\n)ready\r?\n/.test(out),`watcher not ready: ${err}`)
+    const a=path.join(dir,'fixture.txt'),b=path.join(dir,'renamed.txt')
+    fs.writeFileSync(a,'first');await wait(300);fs.appendFileSync(a,' second');await wait(300)
+    fs.renameSync(a,b);await wait(300);fs.unlinkSync(b);await wait(300)
+    fs.mkdirSync(path.join(dir,'nested'));await wait(300);fs.writeFileSync(path.join(dir,'nested','child.txt'),'fixture');await wait(600)
+    fs.mkdirSync(path.join(dir,'node_modules'));fs.writeFileSync(path.join(dir,'node_modules','ignored.js'),'fixture');await wait(300)
+    const exit=new Promise(resolve=>child.once('close',resolve));child.stdin.end('stop\n');assert.equal(await exit,0)
+    const lines=out.split(/\r?\n/)
+    for(const wanted of ['created|fixture.txt','modified|fixture.txt','rename-from|fixture.txt','rename-to|renamed.txt','deleted|renamed.txt','created|nested\\child.txt'])assert(lines.includes(wanted),`missing ${wanted}; got ${JSON.stringify(lines)}`)
+    assert(!lines.some(x=>x.startsWith('overflow|')||x.startsWith('error|')))
+    assert(!lines.some(x=>x.toLowerCase().includes('node_modules')))
+    console.log('PASS native directory create, modify, rename, delete and nested events')
+  } finally {if(child.exitCode===null)child.kill();fs.rmSync(dir,{recursive:true,force:true})}
+})().catch(e=>{console.error(e);process.exitCode=1})

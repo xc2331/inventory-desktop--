@@ -81,7 +81,10 @@ export default function UpdateDialog({
                     </p>
                   )}
                   <p className="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
-                    点击「立即更新」后，会先弹出窗口让你选择更新包保存位置（首次），然后开始下载。
+                    {info.folderMode ? (info.manualUrls
+                      ? '此更新源没有可校验的完整 ZIP，请到发布页查找文件夹便携版。请勿单独替换 EXE。'
+                      : '将下载并校验完整 ZIP。请退出旧版托盘，解压至新目录运行，保留原程序及数据。')
+                      : '首次下载时会提示选择更新包保存位置。'}
                   </p>
                 </div>
               )}
@@ -116,7 +119,7 @@ export default function UpdateDialog({
                 <div className="mt-5 space-y-3">
                   <div className="flex items-center gap-2 text-sm text-text-secondary">
                     <CheckCircle2 size={18} className="text-primary" />
-                    <span>更新包已下载完成</span>
+                    <span>{info?.folderMode ? '完整 ZIP 已校验。先退出托盘，再解压到新目录启动。' : '更新包已下载完成'}</span>
                   </div>
                   <div className="rounded-xl bg-bg p-3">
                     <p className="mb-1 text-xs text-text-tertiary">文件位置：</p>
@@ -322,14 +325,18 @@ function Footer({
         </button>
       )}
 
-      {status === 'available' && (
+      {status === 'available' && info?.manualUrls && <>
+        <button type="button" className="btn btn-secondary" onClick={()=>onOpenExternal(info.manualUrls.gitee)}>Gitee 发布页</button>
+        <button type="button" className="btn btn-primary" onClick={()=>onOpenExternal(info.manualUrls.github)}>GitHub 发布页</button>
+      </>}
+      {status === 'available' && !info?.manualUrls && (
         <button
           type="button"
           onClick={onDownload}
           className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm transition-smooth hover:bg-primary-hover"
         >
           <Download size={15} />
-          {t('update_btn_download')}
+          {info?.folderMode ? '下载完整 ZIP' : t('update_btn_download')}
         </button>
       )}
 
@@ -354,14 +361,14 @@ function Footer({
             <FolderOpen size={15} />
             打开目录
           </button>
-          <button
+          {!info?.folderMode && <button
             type="button"
             onClick={onInstall}
             className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm transition-smooth hover:bg-primary-hover"
           >
             <Play size={15} />
             立即安装
-          </button>
+          </button>}
         </>
       )}
 

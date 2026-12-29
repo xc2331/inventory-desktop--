@@ -1,12 +1,10 @@
-// UX-03 加载骨架屏：模拟 ItemCard 轮廓。
-// 纯 CSS 动画（骨架呼吸 + shimmer 流光，见 index.css .skel-block），
-// 替代原先 framer-motion 逐节点无限动画——JS 动画节点数随骨架块线性增长且不受
-// 「关闭动画」设置控制；CSS 版可被 .no-anim 一键禁用，合成开销也更低。
+// 加载骨架屏：与 ItemCard 结构一致。
+// 纯 CSS 动画（骨架呼吸 + shimmer 流光，见 index.css .skel-block），可被 .no-anim 一键禁用。
 
 export default function SkeletonCard({ index = 0 }) {
   return (
     <div
-      className="relative overflow-hidden rounded-2xl border border-border bg-surface shadow-card"
+      className="card relative overflow-hidden"
       style={{ animationDelay: `${index * 0.08}s` }}
     >
       {/* 图片区域骨架 */}
@@ -15,23 +13,16 @@ export default function SkeletonCard({ index = 0 }) {
       </div>
 
       {/* 内容区骨架 */}
-      <div className="flex flex-col gap-3 p-4">
+      <div className="flex flex-col gap-2.5 p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="skel-block h-4 w-[60%]" />
-          <div className="skel-block h-4 w-10" />
+          <div className="skel-block h-3 w-10" />
         </div>
-        <div className="skel-block h-5 w-24 rounded-lg" />
-        <div className="mt-1 flex items-center justify-between rounded-xl bg-bg p-1">
-          <div className="flex items-center gap-1">
-            <div className="skel-block h-7 w-7 rounded-md" />
-            <div className="skel-block h-6 w-10" />
-            <div className="skel-block h-7 w-7 rounded-md" />
-          </div>
-          <div className="skel-block h-4 w-14" />
-        </div>
-        <div className="flex gap-1.5">
-          <div className="skel-block h-5 w-16 rounded-md" />
-          <div className="skel-block h-5 w-20 rounded-md" />
+        <div className="skel-block h-3 w-28" />
+        <div className="mt-3 flex items-center gap-1">
+          <div className="skel-block h-7 w-7 rounded-sm" />
+          <div className="skel-block h-5 w-9" />
+          <div className="skel-block h-7 w-7 rounded-sm" />
         </div>
       </div>
     </div>

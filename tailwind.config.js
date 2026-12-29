@@ -21,11 +21,15 @@ export default {
         primary: 'var(--color-primary)',
         'primary-hover': 'var(--color-primary-hover)',
         'primary-soft': 'var(--color-primary-soft)',
+        'on-primary': 'var(--color-on-primary)',
         accent: 'var(--color-accent)',
         danger: 'var(--color-danger)',
         'danger-soft': 'var(--color-danger-soft)',
+        'on-danger': 'var(--color-on-danger)',
         warn: 'var(--color-warn)',
-        'warn-soft': 'var(--color-warn-soft)'
+        'warn-soft': 'var(--color-warn-soft)',
+        ok: 'var(--color-ok)',
+        'ok-soft': 'var(--color-ok-soft)'
       },
       boxShadow: {
         xs: 'var(--shadow-xs)',
@@ -35,6 +39,7 @@ export default {
         glow: 'var(--shadow-glow)'
       },
       borderRadius: {
+        xs: 'var(--radius-xs)',
         sm: 'var(--radius-sm)',
         md: 'var(--radius-md)',
         lg: 'var(--radius-lg)',

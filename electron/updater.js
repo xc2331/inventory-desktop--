@@ -471,8 +471,21 @@ async function fetchUpdateInfoFromSource(source) {
   return info
 }
 
+// Folder builds ship the renderer, native modules and service together. An
+// installer or a single EXE must never replace the host in that directory.
+function portableRelease(info) {
+  const asset = info.portableZip || info
+  if (!/^[^\\/:*?"<>|]+\.zip$/i.test(asset.filename || '') ||
+      !/^[a-f0-9]{128}$/i.test(asset.sha512 || '')) return null
+  if (info._source?.type !== 'gitee' && !/^https:\/\//i.test(asset.downloadUrl || '')) return null
+  return { ...info, filename:asset.filename, sha512:asset.sha512,
+    size:asset.size || 0, downloadUrl:asset.downloadUrl }
+}
+
 class Updater {
-  constructor(getMainWindow, onQuit) {
+  constructor(getMainWindow, onQuit, { folderMode=false, fetchInfo=fetchUpdateInfoFromSource }={}) {
+    this.folderMode = folderMode
+    this.fetchInfo = fetchInfo
     this.getMainWindow = getMainWindow
     this.onQuit = onQuit
     this.currentVersion = app.getVersion()
@@ -545,19 +558,39 @@ class Updater {
     return preferred ? [preferred, ...rest] : UPDATE_SOURCES
   }
 
+  scheduleAutoCheck(delay=8000) {
+    clearTimeout(this.autoTimer)
+    this.autoTimer=setTimeout(() => {
+      if (this.getSettings().autoCheckUpdate !== false && !this.isDownloading && !this.checking) {
+        this.checkForUpdates(true).catch(error=>console.warn('[updater]',error.message))
+      }
+    },delay)
+    this.autoTimer.unref?.()
+  }
+
   // 检查更新：silent=true 时只在发现新版本时通知，失败不弹错误
   // 关键修复：不再在第一个可用源上就停止，而是收集所有可用源的版本信息后
   // 取最高版本与当前版本比较。这样即使 Gitee 最新版落后，GitHub 上新版本
   // 也能被正确发现。
   async checkForUpdates(silent = false) {
+    if (this.checking) {
+      if (!silent) this.silentCheck = false
+      return this.checking
+    }
+    this.silentCheck = silent
+    this.checking = this._check()
+    try {return await this.checking} finally {this.checking=null}
+  }
+
+  async _check() {
     const errors = []
     const candidates = []
     const sources = this.getSourcesInPriorityOrder()
 
     for (const source of sources) {
       try {
-        const info = await fetchUpdateInfoFromSource(source)
-        if (!info.version || !info.filename) {
+        const info = await this.fetchInfo(source)
+        if (!info.version || (!info.filename && !(this.folderMode && info.portableZip?.filename))) {
           throw new Error('更新信息格式不正确')
         }
         candidates.push({ info, source })
@@ -574,7 +607,7 @@ class Updater {
         'check',
         true
       )
-      if (!silent) {
+      if (!this.silentCheck) {
         this.send('error', {
           message,
           solution,
@@ -599,7 +632,10 @@ class Updater {
       }
     }
 
-    this.latestInfo = best.info
+    if (this.folderMode) {
+      best = candidates.find(c => compareVersion(c.info.version,best.info.version)===0 && portableRelease(c.info)) || best
+    }
+    this.latestInfo = this.folderMode ? portableRelease(best.info) : best.info
     const hasUpdate = compareVersion(best.info.version, this.currentVersion) > 0
     if (hasUpdate) {
       this.send('available', {
@@ -607,12 +643,14 @@ class Updater {
         latestVersion: best.info.version,
         releaseDate: best.info.releaseDate || '',
         releaseNotes: best.info.releaseNotes || '',
-        downloadUrl: buildDownloadUrl(best.info),
-        filename: best.info.filename,
-        size: best.info.size || 0,
+        folderMode: this.folderMode,
+        manualUrls: this.latestInfo ? null : buildManualUrls(),
+        downloadUrl: this.latestInfo ? buildDownloadUrl(this.latestInfo) : '',
+        filename: this.latestInfo?.filename || '',
+        size: this.latestInfo?.size || 0,
         sourceName: best.source.name
       })
-    } else if (!silent) {
+    } else if (!this.silentCheck) {
       this.send('notAvailable', { currentVersion: this.currentVersion, sourceName: best.source.name })
     }
     return { hasUpdate, info: best.info, source: best.source }
@@ -620,6 +658,10 @@ class Updater {
 
   // 下载更新包（下载前可让用户选择保存位置，下载完成后提示并等待用户确认安装）
   async downloadAndInstall() {
+    if (this.folderMode && !portableRelease(this.latestInfo || {})) {
+      this.send('error',{message:'请从发布页获取完整的便携版 ZIP。',manualUrls:buildManualUrls()})
+      return
+    }
     if (!this.latestInfo) {
       this.send('error', { message: '请先检查更新' })
       return
@@ -631,18 +673,22 @@ class Updater {
     try {
       const url = buildDownloadUrl(this.latestInfo)
       const filename = this.latestInfo.filename
+      if (!filename || /[\\/:*?"<>|]/.test(filename) || /^\.+$/.test(filename)) throw Error('无效的更新文件名')
 
       // 使用用户选择的下载目录（未设置则弹出选择框）
       let downloadDir = this.getDownloadDir()
       const s = this.getSettings()
       if (!s.downloadDir) {
         const picked = await this.pickDownloadDir()
-        if (!picked.canceled) downloadDir = picked.path
+        if (picked.canceled) return
+        downloadDir = picked.path
       }
-      const dest = path.join(downloadDir, filename)
+      let dest = path.join(downloadDir, filename)
+      if (fs.existsSync(dest)) {
+        const name = path.parse(filename)
+        dest = path.join(downloadDir,name.name+'-'+crypto.randomUUID().slice(0,8)+name.ext)
+      }
       this.downloadPath = dest
-
-      if (fs.existsSync(dest)) fs.unlinkSync(dest)
 
       this.send('downloadStart', { filename, size: this.latestInfo.size || 0, sourceName: this.latestInfo._source?.name, path: dest })
 
@@ -703,6 +749,7 @@ class Updater {
 
   // 安装已下载的更新包
   installDownloaded() {
+    if (this.folderMode) return {ok:false,message:'请将完整 ZIP 解压到新目录运行。'}
     if (this.isDownloading) return { ok: false, message: '正在下载中，请等待下载完成' }
     if (!this.downloadPath || !fs.existsSync(this.downloadPath)) {
       return { ok: false, message: '找不到已下载的更新文件' }
@@ -722,6 +769,7 @@ class Updater {
 
   // 生成 PowerShell 脚本完成旧 exe 替换并启动新版本
   install(newExePath) {
+    if (this.folderMode) throw Error('文件夹便携版禁止单独替换 EXE')
     try {
       const oldExePath = app.getPath('exe')
       const appDir = path.dirname(oldExePath)
@@ -864,4 +912,4 @@ Remove-Item -Path $PSCommandPath -Force -ErrorAction SilentlyContinue
   }
 }
 
-module.exports = { Updater, UPDATE_SOURCES, GITHUB_LATEST_BASE }
+module.exports = { portableRelease, Updater, UPDATE_SOURCES, GITHUB_LATEST_BASE }
