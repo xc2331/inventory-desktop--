@@ -102,7 +102,7 @@ body = json.dumps({
     "name": "电解质饮料",
     "quantity": 7,
     "category": "beverage",
-    "location": "[已隐藏位置] > 厨房 > 冰箱边"
+    "location": "示例位置 > 厨房 > 冰箱边"
 }, ensure_ascii=False).encode('utf-8')   # 关键！
 ```
 
