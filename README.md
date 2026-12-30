@@ -104,21 +104,9 @@
 
 通过外部 Agent API，AI 可以直接读取库存并回答你。例如问「家里有什么」，Agent 会返回按位置整理的清单和分类统计。
 
-<div align="center">
-  <img src="docs/screenshots/agent-inventory-summary.png" alt="Agent 查询结果" width="720" />
-  <br/>
-  <sub>Agent 查询：按位置汇总物品清单 + 分类统计</sub>
-</div>
-
 ### 6. 微信聊天也能管库存
 
 配合外部 Agent 或自定义机器人，在微信里直接问「我耳机放哪了？」，或者发一句「新增 WiFi 路由器，位置在小区-客厅-桌面」，它就能自动在软件里创建好物品并同步显示。
-
-<div align="center">
-  <img src="docs/screenshots/wechat-chatbot.jpg" alt="微信聊天机器人" width="480" />
-  <br/>
-  <sub>微信端：查询物品位置 / 语音一句话新增物品</sub>
-</div>
 
 ### 7. 更多日常用法
 
